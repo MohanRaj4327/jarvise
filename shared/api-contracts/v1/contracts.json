@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "JARVIS 2.0 API Contract v1",
+  "version": "1.0.0",
+  "protocol": {
+    "basePath": "/api/v1",
+    "authHeaders": {
+      "X-Jarvis-Device-Id": "Paired client device UUID",
+      "X-Jarvis-Timestamp": "Unix epoch seconds (integer string, max +/- 60s skew)",
+      "X-Jarvis-Nonce": "Cryptographically random UUIDv4/hex per request (single-use)",
+      "X-Jarvis-Signature": "Lowercase hex HMAC-SHA256 over '{method}\\n{path}\\n{timestamp}\\n{nonce}\\n{sha256_body}'"
+    }
+  },
+  "devices": ["android", "windows"],
+  "actions": {
+    "android": [
+      "open_app",
+      "call_contact",
+      "toggle_flashlight",
+      "capture_screenshot",
+      "get_battery_info",
+      "get_device_info",
+      "media_control",
+      "get_app_usage",
+      "set_study_mode",
+      "schedule_routine"
+    ],
+    "windows": [
+      "open_app",
+      "open_approved_path",
+      "set_volume",
+      "capture_screenshot",
+      "lock_workstation",
+      "get_system_info",
+      "media_control",
+      "file_operation",
+      "run_workflow",
+      "youtube_search"
+    ]
+  },
+  "schemas": {
+    "CommandRequest": {
+      "type": "object",
+      "required": ["request_id", "target_device", "action", "parameters"],
+      "properties": {
+        "request_id": { "type": "string" },
+        "target_device": { "type": "string", "enum": ["android", "windows"] },
+        "action": { "type": "string" },
+        "parameters": { "type": "object" },
+        "confirmed": { "type": "boolean", "default": false },
+        "conversation_id": { "type": ["string", "null"] }
+      }
+    },
+    "CommandResult": {
+      "type": "object",
+      "required": ["request_id", "status", "target_device", "action", "message"],
+      "properties": {
+        "request_id": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["success", "failed", "clarification_required", "confirmation_required", "blocked", "unsupported"]
+        },
+        "target_device": { "type": "string", "enum": ["android", "windows"] },
+        "action": { "type": "string" },
+        "message": { "type": "string" },
+        "data": { "type": "object" },
+        "error_code": { "type": ["string", "null"] }
+      }
+    },
+    "AssistantQueryRequest": {
+      "type": "object",
+      "required": ["text"],
+      "properties": {
+        "text": { "type": "string" },
+        "conversation_id": { "type": ["string", "null"] },
+        "source_device": { "type": "string", "enum": ["android", "windows"] },
+        "confirmed_step_ids": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "PairingInitResponse": {
+      "type": "object",
+      "required": ["pairing_id", "challenge", "expires_at", "pin_required"],
+      "properties": {
+        "pairing_id": { "type": "string" },
+        "challenge": { "type": "string" },
+        "expires_at": { "type": "integer" },
+        "pin_required": { "type": "boolean" }
+      }
+    },
+    "PairingCompleteRequest": {
+      "type": "object",
+      "required": ["pairing_id", "device_id", "device_name", "pin", "client_public_hint"],
+      "properties": {
+        "pairing_id": { "type": "string" },
+        "device_id": { "type": "string" },
+        "device_name": { "type": "string" },
+        "pin": { "type": "string" },
+        "client_public_hint": { "type": "string" }
+      }
+    }
+  }
+}

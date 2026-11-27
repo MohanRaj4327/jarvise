@@ -1,0 +1,14 @@
+# JARVIS 2.0 Development Roadmap & Progress
+
+| Phase | Scope | Status |
+|---|---|---|
+| Phase 1 | Repository and architecture foundation | Completed |
+| Phase 2 | Android application UI and navigation | In Progress |
+| Phase 3 | Windows companion application | Pending |
+| Phase 4 | Gemini AI brain and conversation management | Pending |
+| Phase 5 | Speech recognition, wake word and TTS | Pending |
+| Phase 6 | Android phone-control features | Pending |
+| Phase 7 | Windows PC-control features | Pending |
+| Phase 8 | Secure Android-to-Windows connection | Pending |
+| Phase 9 | Multi-device commands and automation | Pending |
+| Phase 10 | Advanced assistant memory, reliability, security and optimization | Pending |
