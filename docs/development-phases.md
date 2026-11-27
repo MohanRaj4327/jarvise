@@ -3,8 +3,8 @@
 | Phase | Scope | Status |
 |---|---|---|
 | Phase 1 | Repository and architecture foundation | Completed |
-| Phase 2 | Android application UI and navigation | In Progress |
-| Phase 3 | Windows companion application | Pending |
+| Phase 2 | Android application UI and navigation | Completed |
+| Phase 3 | Windows companion application | In Progress |
 | Phase 4 | Gemini AI brain and conversation management | Pending |
 | Phase 5 | Speech recognition, wake word and TTS | Pending |
 | Phase 6 | Android phone-control features | Pending |
