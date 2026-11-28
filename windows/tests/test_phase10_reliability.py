@@ -137,3 +137,58 @@ def test_pairing_brute_force_lockout_and_rate_limiter(tmp_path: Path) -> None:
     assert limiter.allow("k1", now=101.0) is True
     assert limiter.allow("k1", now=102.0) is False
     assert limiter.allow("k1", now=111.0) is True
+
+
+def test_security_audit_regressions_cwd_planting_blank_id_and_note_limit(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from jarvis.actions.allowlist import AllowedApp, WindowsAllowlistPolicy
+    from jarvis.actions.dispatcher import ActionDispatcher
+    from jarvis.core.contracts import CommandRequest, ExecutionStatus, TargetDevice
+
+    # 1) Blank device_id rejected by pairing completion
+    app = create_app(Settings(JARVIS_DATA_DIR=tmp_path), use_dpapi=False)
+    client = TestClient(app)
+    init_res = client.post("/api/v1/pair/init", json={"client_name": "Phone"}).json()
+    pin = app.state.pairing_manager._last_pin_for_local_console
+    blank_res = client.post(
+        "/api/v1/pair/complete",
+        json={"pairing_id": init_res["pairing_id"], "device_id": "   ", "device_name": "Phone", "pin": pin},
+    )
+    assert blank_res.status_code == 400
+
+    # 2) CWD binary planting does not hijack allowlist PATH resolution
+    planted_dir = tmp_path / "cwd_trap"
+    planted_dir.mkdir()
+    fake_exe = planted_dir / "fake_jarvis_tool.exe"
+    fake_exe.write_text("evil", encoding="utf-8")
+    monkeypatch.chdir(planted_dir)
+    monkeypatch.setenv("PATH", str(planted_dir))
+
+    policy = WindowsAllowlistPolicy(data_dir=tmp_path)
+    policy._apps["traptool"] = AllowedApp("TrapTool", ("fake_jarvis_tool.exe",), ())
+    assert policy.resolve_app("traptool") is None
+
+    # 3) Oversized note blocked by file_operation size cap
+    approved = tmp_path / "approved"
+    approved.mkdir()
+    dispatcher = ActionDispatcher(
+        data_dir=tmp_path,
+        policy=WindowsAllowlistPolicy(data_dir=tmp_path, extra_approved_roots=[approved]),
+    )
+    oversized = dispatcher.execute(
+        CommandRequest(
+            request_id="req-big",
+            target_device=TargetDevice.WINDOWS,
+            action="file_operation",
+            parameters={
+                "operation": "write_text_note",
+                "path": str(approved / "big.txt"),
+                "content": "A" * 100_001,
+            },
+            confirmed=True,
+        ),
+        device_id="dev-sec",
+    )
+    assert oversized.status == ExecutionStatus.BLOCKED
+    assert oversized.error_code == "NOTE_TOO_LARGE"

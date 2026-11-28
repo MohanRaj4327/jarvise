@@ -59,10 +59,10 @@ class PairingInitResponse(BaseModel):
 
 
 class PairingCompleteRequest(BaseModel):
-    pairing_id: str
-    device_id: str
-    device_name: str
-    pin: str
+    pairing_id: str = Field(min_length=1, max_length=128)
+    device_id: str = Field(min_length=1, max_length=128)
+    device_name: str = Field(min_length=1, max_length=128)
+    pin: str = Field(min_length=1, max_length=16)
     client_public_hint: str = ""
 
 

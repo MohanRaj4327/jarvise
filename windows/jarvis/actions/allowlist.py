@@ -137,8 +137,15 @@ class WindowsAllowlistPolicy:
             if candidate.is_file():
                 return spec.canonical_name, candidate
         for exe in spec.executable_names:
-            found = shutil.which(exe)
-            if found:
+            # Exclude CWD from PATH lookup to prevent Windows current-directory binary planting.
+            cwd = Path.cwd().resolve()
+            safe_path_env = os.pathsep.join(
+                entry
+                for entry in os.environ.get("PATH", "").split(os.pathsep)
+                if entry and entry != "." and Path(entry).resolve() != cwd
+            )
+            found = shutil.which(exe, path=safe_path_env)
+            if found and Path(found).resolve().parent != cwd:
                 return spec.canonical_name, Path(found)
         return None
 

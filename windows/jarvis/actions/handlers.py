@@ -179,6 +179,8 @@ def handle_file_operation(req: CommandRequest, policy: WindowsAllowlistPolicy) -
 
     if op == "write_text_note":
         content = str(req.parameters.get("content", ""))
+        if len(content) > 100_000:
+            return _res(req, ExecutionStatus.BLOCKED, "Note content exceeds 100,000 character limit.", error_code="NOTE_TOO_LARGE")
         if target.suffix.lower() not in {".txt", ".md"}:
             return _res(req, ExecutionStatus.BLOCKED, "Notes may only be written to .txt or .md files.", error_code="EXTENSION_NOT_ALLOWLISTED")
         target.parent.mkdir(parents=True, exist_ok=True)

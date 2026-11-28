@@ -58,6 +58,10 @@ class PairingManager:
         pin: str,
         now: int | None = None,
     ) -> PairedDevice:
+        clean_device_id = device_id.strip()
+        clean_device_name = device_name.strip()
+        if not clean_device_id or not clean_device_name:
+            raise ValueError("device_id and device_name must not be blank")
         ts = int(time.time()) if now is None else now
         with self._lock:
             session = self._sessions.get(pairing_id)
@@ -76,8 +80,8 @@ class PairingManager:
 
         shared_secret = secrets.token_hex(32)
         device = PairedDevice(
-            device_id=device_id,
-            device_name=device_name,
+            device_id=clean_device_id,
+            device_name=clean_device_name,
             shared_secret=shared_secret,
             paired_at=ts,
             last_seen_at=ts,

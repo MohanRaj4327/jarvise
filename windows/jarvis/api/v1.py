@@ -99,6 +99,13 @@ def create_v1_router() -> APIRouter:
 
     @router.post("/pair/complete", response_model=PairingCompleteResponse)
     def pair_complete(payload: PairingCompleteRequest, request: Request) -> PairingCompleteResponse:
+        limiter = request.app.state.rate_limiter
+        client_key = f"pair_complete:{request.client.host if request.client else 'local'}"
+        if not limiter.allow(client_key):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many pairing verification attempts",
+            )
         pairing = request.app.state.pairing_manager
         try:
             device = pairing.complete_session(
