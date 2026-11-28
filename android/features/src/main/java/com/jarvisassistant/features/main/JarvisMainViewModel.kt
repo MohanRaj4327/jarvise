@@ -55,6 +55,19 @@ interface WebSocketBridge {
     fun disconnect()
 }
 
+interface StudyModeBridge {
+    fun isStudyModeActive(): Boolean
+    fun getRemainingMinutes(): Int?
+    fun getBlockedAttempts(): Int
+    fun getRestrictedApps(): List<String>
+    fun setRestrictedApps(apps: List<String>)
+    fun setDurationMinutes(minutes: Int)
+    fun isAccessibilityGuardEnabled(): Boolean
+    fun isUsageAccessGranted(): Boolean
+    fun openAccessibilitySettings()
+    fun openUsageAccessSettings()
+}
+
 interface ConversationStorageBridge {
     fun loadConversationId(): String?
     fun saveConversationId(id: String)
@@ -73,6 +86,7 @@ class JarvisMainViewModel(
     private var credentialStorage: CredentialStorageBridge? = null
     private var conversationStorage: ConversationStorageBridge? = null
     private var webSocketBridge: WebSocketBridge? = null
+    private var studyModeBridge: StudyModeBridge? = null
     private var activeCredentials: CompanionCredentials? = null
 
     private var pendingStepForConfirmation: PlannedStep? = null
@@ -484,11 +498,57 @@ class JarvisMainViewModel(
         }
     }
 
+    fun attachStudyModeBridge(bridge: StudyModeBridge) {
+        studyModeBridge = bridge
+        syncStudyModeState()
+    }
+
+    fun syncStudyModeState() {
+        val bridge = studyModeBridge ?: return
+        _uiState.update {
+            it.copy(
+                studyModeActive = bridge.isStudyModeActive(),
+                studyRemainingMinutes = bridge.getRemainingMinutes(),
+                studyBlockedAttempts = bridge.getBlockedAttempts(),
+                restrictedApps = bridge.getRestrictedApps(),
+                studyAccessibilityEnabled = bridge.isAccessibilityGuardEnabled(),
+                studyUsageAccessEnabled = bridge.isUsageAccessGranted(),
+            )
+        }
+    }
+
+    fun toggleRestrictedApp(appName: String) {
+        val current = _uiState.value.restrictedApps.toMutableList()
+        if (appName in current) {
+            current.remove(appName)
+        } else {
+            current.add(appName)
+        }
+        studyModeBridge?.setRestrictedApps(current)
+        _uiState.update { it.copy(restrictedApps = current) }
+    }
+
+    fun selectStudyDuration(minutes: Int) {
+        val clamped = minutes.coerceIn(5, 240)
+        studyModeBridge?.setDurationMinutes(clamped)
+        _uiState.update { it.copy(studyDurationMinutes = clamped) }
+    }
+
+    fun openAccessibilityGuardSettings() {
+        studyModeBridge?.openAccessibilitySettings()
+    }
+
+    fun openUsageAccessGuardSettings() {
+        studyModeBridge?.openUsageAccessSettings()
+    }
+
     fun toggleStudyMode(enabled: Boolean) {
+        val duration = _uiState.value.studyDurationMinutes
         _uiState.update {
             it.copy(
                 studyModeActive = enabled,
-                statusHeadline = if (enabled) "Study Mode active" else "Study Mode deactivated",
+                studyRemainingMinutes = if (enabled) duration else null,
+                statusHeadline = if (enabled) "Study Mode active ($duration min)" else "Study Mode deactivated",
             )
         }
         val executor = androidExecutor ?: return
@@ -498,10 +558,15 @@ class JarvisMainViewModel(
                     requestId = "study-${UUID.randomUUID().toString().take(8)}",
                     targetDevice = TargetDevice.ANDROID,
                     action = "set_study_mode",
-                    parameters = mapOf("enabled" to if (enabled) "on" else "off"),
+                    parameters = mapOf(
+                        "enabled" to if (enabled) "on" else "off",
+                        "duration_minutes" to duration.toString(),
+                        "restricted_apps" to _uiState.value.restrictedApps.joinToString(","),
+                    ),
                 )
             )
             _uiState.update { it.copy(statusHeadline = res.message) }
+            syncStudyModeState()
         }
     }
 

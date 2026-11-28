@@ -1,99 +1,100 @@
-# JARVIS 2.0 Physical Android Device Testing Guide
+# JARVIS 2.0 Physical Device Testing Guide — Lava LXX528
 
-This guide covers end-to-end verification on a physical Android smartphone (Android 10 / API 29+) paired with a Windows 11 host.
+This guide covers end-to-end physical-device testing on your **Lava LXX528** paired with your Windows 11 PC.
 
-## 1. Prerequisites & APK Build
+## 1. Prerequisites & Debug APK
 
-1. Build the latest debug APK from `android/`:
+1. Build or locate the debug APK:
    ```powershell
    $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
    cd android
    .\gradlew.bat :domain:test testDebugUnitTest assembleDebug --no-daemon
    ```
-   The generated APK is written to:
-   `%USERPROFILE%\.jarvis-android-build\_app\outputs\apk\debug\app-debug.apk`
+   Exact APK output path:
+   `C:\Users\mohan\.jarvis-android-build\_app\outputs\apk\debug\app-debug.apk`
 
-2. On your Windows PC, verify Android SDK Platform-Tools (`adb.exe`):
+2. Configure Gemini locally on Windows (never commit `.env` or paste keys into Android):
+   - Copy `windows\.env.example` to `windows\.env` and set `GEMINI_API_KEY=<your-key>`.
+   - Optional offline Piper TTS: set `JARVIS_PIPER_BIN` and `JARVIS_PIPER_MODEL` in `windows\.env`.
+
+## 2. USB Debugging & ADB Installation on Lava LXX528
+
+1. On the Lava LXX528, open **Settings > About phone** and tap **Build number** 7 times.
+2. Open **Settings > System > Developer options** and enable **USB debugging**.
+3. Connect via USB (File Transfer mode) and accept **Allow USB debugging**.
+4. Verify connection and install the APK:
    ```powershell
    $Adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
-   & $Adb version
+   & $Adb devices -l
+   & $Adb install -r "$env:USERPROFILE\.jarvis-android-build\_app\outputs\apk\debug\app-debug.apk"
    ```
-   *(If missing, install **Android SDK Platform-Tools** via Android Studio SDK Manager.)*
 
-## 2. USB Debugging & ADB Connection
+## 3. Connecting Lava LXX528 to Windows 11 PC
 
-1. On your Android phone, open **Settings > About phone** and tap **Build number** 7 times to unlock Developer Options.
-2. Open **Settings > System > Developer options** and enable **USB debugging**.
-3. Connect the phone via USB, select **File Transfer / MTP**, and tap **Allow** on the **Allow USB debugging?** RSA fingerprint dialog.
-4. Verify the device is authorized:
-   ```powershell
-   & $Adb devices
-   ```
-   Ensure it shows `<serial>    device` (not `unauthorized`).
-
-## 3. APK Installation
-
-Install the debug APK onto the connected phone:
-```powershell
-& $Adb install -r "$env:USERPROFILE\.jarvis-android-build\_app\outputs\apk\debug\app-debug.apk"
-```
-
-## 4. Windows Companion & USB/ADB Forwarding
-
-1. Set `GEMINI_API_KEY` in `windows/.env` (optional for AI brain + Gemini TTS; never commit `.env`), or in PowerShell:
-   ```powershell
-   $env:GEMINI_API_KEY = "<your-gemini-api-key>"
-   ```
-2. Start the Windows companion (binds to `127.0.0.1:8765`):
+### Option A — USB / ADB Tunnel (Fastest for Development)
+1. Start Windows companion:
    ```powershell
    .\scripts\dev-windows.ps1
    ```
-3. In a second terminal, establish the USB ADB reverse tunnel:
+2. Forward phone localhost to Windows localhost:
    ```powershell
    .\scripts\adb-forward.ps1
    ```
-   Confirm `usb:127.0.0.1:8765 -> tcp:8765` appears in `adb reverse --list`.
+3. On Lava LXX528 > **Devices** tab:
+   - Leave **Windows Companion URL** as `http://127.0.0.1:8765`.
+   - Tap **Diagnostics** -> verify `Companion reachable (Gemini key configured)`.
+   - Tap **Start Pairing**, read the 6-digit PIN from the Windows console, enter it, and tap **Verify PIN & Pair**.
+   - Confirm **PAIRED** and **WS LIVE** chips turn active.
 
-## 5. Phone-to-PC Pairing Verification
+### Option B — Encrypted Wi-Fi LAN (HTTPS + Certificate Pinning)
+1. Ensure Lava LXX528 and your Windows PC are on the same private Wi-Fi network.
+2. Allow TCP port `8765` on Windows Private Firewall (run PowerShell as Administrator once):
+   ```powershell
+   New-NetFirewallRule -DisplayName "JARVIS 2.0 LAN Companion" -Direction Inbound -Protocol TCP -LocalPort 8765 -Profile Private -Action Allow
+   ```
+3. Launch Windows companion in LAN TLS mode:
+   ```powershell
+   .\scripts\dev-windows-lan.ps1
+   ```
+   Note the printed:
+   - **Android Companion URL** (e.g., `https://10.245.49.198:8765`)
+   - **TLS SHA-256 Pin** (64-hex fingerprint)
+4. On Lava LXX528 > **Devices** tab:
+   - Enter the `https://<pc-ip>:8765` URL and paste the **TLS SHA-256 Pin**.
+   - Tap **Diagnostics** to verify reachability and certificate pinning before pairing.
+   - Tap **Start Pairing** -> enter 6-digit PIN -> **Verify PIN & Pair**.
 
-### A. Over USB / ADB (Default Secure Path)
-1. Open **JARVIS 2.0** on Android and go to the **Devices** tab.
-2. Confirm **Windows Companion URL** is `http://127.0.0.1:8765`.
-3. Tap **USB / ADB**, then tap **Start Pairing**.
-4. Read the 6-digit one-time PIN printed in the Windows companion console (`[JARVIS PAIRING] Enter this 6-digit PIN...`).
-5. Enter the 6-digit PIN in Android and tap **Verify PIN & Pair**.
-6. Confirm status switches to **PAIRED**, `Check Health` displays Windows host CPU/RAM telemetry, and test restarting the app to verify Android Keystore credential persistence.
+## 4. Vosk Offline Model & Continuous Voice Loop Test
 
-### B. Over Local Wi-Fi (Security Notice)
-- `android/app/src/main/res/xml/network_security_config.xml` intentionally sets `<base-config cleartextTrafficPermitted="false" />` and allows plain HTTP only for `127.0.0.1`, `localhost`, and `10.0.2.2`.
-- To pair over Wi-Fi without weakening cleartext protection, place a local TLS reverse proxy (e.g., Caddy or `uvicorn` with a locally trusted HTTPS certificate) in front of `127.0.0.1:8765`, bind LAN access only after reviewing your Windows Defender Firewall private-network rules, and enter `https://<windows-lan-ip>:<port>` in the Devices tab.
+1. Download `vosk-model-small-en-us-0.15` on your PC and extract it so the inner folder is named `vosk-model`.
+2. Push it to your Lava LXX528 app storage:
+   ```powershell
+   & $Adb push vosk-model /data/local/tmp/vosk-model
+   & $Adb shell run-as com.jarvisassistant.app cp -r /data/local/tmp/vosk-model files/vosk-model
+   ```
+3. In JARVIS **Settings**, toggle **Vosk Wake Word ('Jarvis')** ON and grant **Microphone** + **Notifications** permissions.
+4. Test continuous hands-free conversation:
+   - Say `"Jarvis"` -> confirm JARVIS speaks `"Yes, I'm listening."` and opens command listening without you tapping anything.
+   - Say `"Turn on my flashlight"` -> flashlight LED turns on, JARVIS speaks result, then automatically returns to wake-word listening.
+   - Say `"Jarvis, what is artificial intelligence?"` -> Gemini answers conversationally, speaks the reply, and returns to wake-word listening.
 
-## 6. Permissions, Foreground Service & Vosk Model Setup
+## 5. Study Mode Mechanisms & Capabilities on Lava LXX528
 
-1. **Microphone & Notifications**:
-   - Tap the central **Orb** or **Voice Input** mic icon on the Dashboard, or toggle **Vosk Wake Word** in **Settings**.
-   - Grant **Allow while using the app** for Microphone (`RECORD_AUDIO`) and **Allow** for Notifications (`POST_NOTIFICATIONS` on Android 13+).
-2. **Vosk Offline Model Installation**:
-   - Download a small English Vosk model (e.g., `vosk-model-small-en-us-0.15`) on your PC and unpack it so `am/`, `conf/`, `graph/`, etc. sit inside a folder named `vosk-model`.
-   - Push it into the app's private files directory using `adb`:
-     ```powershell
-     & $Adb shell run-as com.jarvisassistant.app mkdir -p files/vosk-model
-     # Or push to /data/local/tmp/vosk-model first, then copy via run-as into files/vosk-model
-     ```
-   - Without `filesDir/vosk-model`, toggling Wake Word safely stops the foreground service and reports `Offline Vosk model not found...` instead of crashing.
-3. **Contacts & Phone (`READ_CONTACTS`, `CALL_PHONE`)**:
-   - Trigger `"Jarvis, call <contact>"` and approve the confirmation dialog; Android prompts for Contacts/Phone runtime permissions and opens either direct call (`CALL_PHONE` granted) or pre-filled dialer (`ACTION_DIAL` fallback).
-4. **Usage Access (`PACKAGE_USAGE_STATS`)**:
-   - Grant via **Android Settings > Apps > Special app access > Usage access > JARVIS 2.0**.
-5. **Study Mode Accessibility Guard (Optional)**:
-   - Grant via **Android Settings > Accessibility > JARVIS 2.0** if you want OS-level app redirection when Study Mode is active.
+JARVIS uses two legitimate Android mechanisms and documents their exact boundaries:
+1. **Accessibility-based App Guard (`JarvisStudyGuardService`)**:
+   - Enabled explicitly by the user in **Android Settings > Accessibility > JARVIS 2.0**.
+   - Watches `TYPE_WINDOW_STATE_CHANGED` / `TYPE_WINDOWS_CHANGED`, counts blocked attempts, enforces your Study Duration timer, and opens `StudyModeBlockActivity` with **Return to Study** and **Emergency Exit Study Mode**.
+   - *Limitation:* On non-managed phones, a user can always turn off an Accessibility service in Android Settings; Accessibility is a focus guard, not an unbreakable kiosk lock.
+2. **UsageStats Detection (`PACKAGE_USAGE_STATS`)**:
+   - Enabled in **Settings > Apps > Special app access > Usage access > JARVIS 2.0**.
+   - Reports app-usage telemetry and checks recent foreground transitions; it cannot forcefully close other apps by itself.
+3. **Device Owner / Managed-Device Restrictions (Enterprise/DPC)**:
+   - Unbreakable app suspension (`DevicePolicyManager.setPackagesSuspended` / lock-task mode) requires **Device Owner** provisioning on a factory-reset device (`adb shell dpm set-device-owner ...`) and is intentionally NOT forced on personal phones.
 
-## 7. Hardware Feature Checklist (Execute on Device)
-
-- **Wake word**: Enable **Vosk Wake Word** in Settings, verify the persistent foreground microphone notification appears, and speak `"Jarvis, turn on my phone flashlight"`.
-- **Speech recognition & TTS**: Tap the mic icon, speak a command, verify transcript accuracy and spoken reply via selected TTS backend (Gemini / Piper / Android TTS fallback).
-- **Flashlight**: Run `"Jarvis, turn on my phone flashlight"` then `"Jarvis, turn off my phone flashlight"` and inspect camera LED.
-- **Screenshot consent**: Run `"Jarvis, capture phone screenshot"`, approve Android's **MediaProjection** system dialog, re-run capture, and verify PNG saved in `files/screenshots/`.
-- **Calling**: Run `"Jarvis, call <test contact>"`, confirm the dialog, and verify confirmation gate + dial/call behavior.
-- **Study Mode**: Enable **Study Mode** in **Focus**, open a restricted app (e.g., YouTube), and verify redirection back to JARVIS when Study Guard Accessibility is enabled.
-- **Multi-Device Commands**: Run `"Jarvis, open YouTube and search for Hukum by Anirudh"` and `"Deep Study Sync"` from Focus, verifying Windows browser launch, Windows volume change, and Android Study Mode activation.
+## 6. Full Lava LXX528 Hardware Checklist
+- **Gemini Chat & Memory:** `"My project folder is in Documents/JARVIS"` -> `"Open my project folder"` -> `"What is quantum computing?"`
+- **Multi-Step Phone + PC:** `"Jarvis, start my study session. Turn on Do Not Disturb, activate Study Mode, and set a 45-minute timer."`
+- **Flashlight & Camera LED:** `"Jarvis, turn on my phone flashlight"` / `"turn off"`
+- **MediaProjection Screenshot:** `"Jarvis, capture phone screenshot"` -> accept system consent -> re-run -> verify PNG in `files/screenshots/`.
+- **Calling:** `"Jarvis, call <contact>"` -> approve confirmation dialog -> verify contact lookup & dial/call.
+- **Study Mode:** Select apps + 15m/45m duration in **Focus**, enable Accessibility Guard, try opening YouTube, verify `StudyModeBlockActivity` appears and attempt counter increments.

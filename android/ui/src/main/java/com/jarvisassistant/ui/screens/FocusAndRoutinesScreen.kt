@@ -12,9 +12,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -25,6 +25,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.jarvisassistant.features.dashboard.JarvisUiState
 import com.jarvisassistant.ui.components.HudCard
+import com.jarvisassistant.ui.components.StatusChip
+import com.jarvisassistant.ui.theme.JarvisAmber
 import com.jarvisassistant.ui.theme.JarvisCyan
 import com.jarvisassistant.ui.theme.JarvisTextMuted
 
@@ -33,6 +35,10 @@ import com.jarvisassistant.ui.theme.JarvisTextMuted
 fun FocusAndRoutinesScreen(
     state: JarvisUiState,
     onToggleStudyMode: (Boolean) -> Unit,
+    onToggleRestrictedApp: (String) -> Unit,
+    onSelectStudyDuration: (Int) -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onOpenUsageAccessSettings: () -> Unit,
     onToggleRoutine: (String) -> Unit,
     onTriggerCrossDeviceRoutine: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -52,13 +58,18 @@ fun FocusAndRoutinesScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "STUDY MODE",
+                        text = "STUDY MODE & APP GUARD",
                         style = MaterialTheme.typography.labelSmall,
                         color = JarvisCyan,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = if (state.studyModeActive) "Distracting apps restricted" else "Inactive",
+                        text = if (state.studyModeActive) {
+                            val rem = state.studyRemainingMinutes ?: state.studyDurationMinutes
+                            "Active • ${rem}m remaining • ${state.studyBlockedAttempts} blocked"
+                        } else {
+                            "Inactive (${state.studyDurationMinutes}m session)"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                     )
                 }
@@ -67,18 +78,83 @@ fun FocusAndRoutinesScreen(
                     onCheckedChange = onToggleStudyMode,
                 )
             }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                StatusChip(
+                    label = if (state.studyAccessibilityEnabled) "ACCESSIBILITY GUARD ON" else "ACCESSIBILITY OFF",
+                    active = state.studyAccessibilityEnabled,
+                    activeColor = JarvisCyan,
+                )
+                StatusChip(
+                    label = if (state.studyUsageAccessEnabled) "USAGE ACCESS ON" else "USAGE ACCESS OFF",
+                    active = state.studyUsageAccessEnabled,
+                    activeColor = JarvisAmber,
+                )
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "Restricted apps during Study Mode:",
+                text = "Study Duration:",
                 style = MaterialTheme.typography.bodyMedium,
                 color = JarvisTextMuted,
             )
             Spacer(modifier = Modifier.height(6.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                state.restrictedApps.forEach { app ->
-                    AssistChip(onClick = {}, label = { Text(app) })
+                listOf(15, 25, 45, 60, 90).forEach { mins ->
+                    FilterChip(
+                        selected = state.studyDurationMinutes == mins,
+                        onClick = { onSelectStudyDuration(mins) },
+                        label = { Text("${mins}m") },
+                    )
                 }
             }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Select apps to block during Study Mode:",
+                style = MaterialTheme.typography.bodyMedium,
+                color = JarvisTextMuted,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                state.availableRestrictionApps.forEach { app ->
+                    FilterChip(
+                        selected = app in state.restrictedApps,
+                        onClick = { onToggleRestrictedApp(app) },
+                        label = { Text(app) },
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!state.studyAccessibilityEnabled) {
+                    FilledTonalButton(onClick = onOpenAccessibilitySettings) {
+                        Text("Enable Accessibility Guard")
+                    }
+                }
+                if (!state.studyUsageAccessEnabled) {
+                    OutlinedButton(onClick = onOpenUsageAccessSettings) {
+                        Text("Grant Usage Access")
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Note: Accessibility Guard detects foreground launches and shows JARVIS's focus screen; standard Android allows user exit via Settings unless provisioned as Device Owner.",
+                style = MaterialTheme.typography.bodySmall,
+                color = JarvisTextMuted,
+            )
         }
 
         HudCard {

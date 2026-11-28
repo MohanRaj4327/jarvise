@@ -10,6 +10,8 @@
    - Timestamp skew outside +/-60 seconds is rejected (`401`).
    - Reused nonces within the TTL window are rejected (`401`).
    - Sliding-window rate limiting guards pairing and assistant query endpoints (`429`).
-5. **Sensitive Action Confirmation:** Calls, workstation lock, destructive file operations, or unconfirmed multi-step actions require explicit user confirmation.
-6. **Android OS Boundaries:** JARVIS never attempts to bypass PIN/biometric locks or abuse restricted permissions.
-7. **Redacted Logging:** Authorization headers, signatures, pairing secrets, and API keys are masked in logs.
+5. **Encrypted LAN & Localhost Transport:** Windows binds `127.0.0.1:8765` by default for USB ADB forwarding. LAN Wi-Fi mode (`scripts/dev-windows-lan.ps1`) enables HTTPS with a local SAN X.509 certificate and SHA-256 leaf-certificate fingerprint pinning on Android (`network_security_config.xml` keeps cleartext traffic disabled globally except `127.0.0.1`, `localhost`, and `10.0.2.2`).
+6. **Memory & Prompt-Injection Protection:** `MemoryStore` blocks secret/password/API-key storage, redacts sensitive tokens, caps entries/lengths, and isolates preferences inside `<user_preferences_data>` tags in Gemini prompts.
+7. **Sensitive Action Confirmation:** Calls, workstation lock, destructive file operations, or unconfirmed multi-step actions require explicit user confirmation.
+8. **Android OS Boundaries:** JARVIS never attempts to bypass PIN/biometric locks, MediaProjection consent, DND policy access, or Accessibility settings.
+9. **Redacted Logging:** Authorization headers, signatures, pairing secrets, and API keys (`AIza...`, `GEMINI_API_KEY`) are masked in logs.

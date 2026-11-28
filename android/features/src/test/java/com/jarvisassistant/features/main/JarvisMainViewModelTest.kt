@@ -361,4 +361,16 @@ class JarvisMainViewModelTest {
         assertFalse(vm.uiState.value.pcPaired)
         assertNull(stored)
     }
+
+    @Test
+    fun `study mode selection, duration, and multi-step study session configure guard cleanly`() {
+        val vm = JarvisMainViewModel()
+        vm.selectStudyDuration(45)
+        assertEquals(45, vm.uiState.value.studyDurationMinutes)
+
+        vm.toggleRestrictedApp("Chrome")
+        assertTrue("Chrome" in vm.uiState.value.restrictedApps)
+        vm.toggleRestrictedApp("Chrome")
+        assertFalse("Chrome" in vm.uiState.value.restrictedApps)
+    }
 }

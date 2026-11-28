@@ -3,6 +3,7 @@ package com.jarvisassistant.data.actions
 import android.Manifest
 import android.app.AlarmManager
 import android.app.AppOpsManager
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.usage.UsageStatsManager
 import android.content.Context
@@ -18,7 +19,10 @@ import android.os.Build
 import android.os.Environment
 import android.os.Process
 import android.os.StatFs
+import android.provider.AlarmClock
+import android.provider.CalendarContract
 import android.provider.ContactsContract
+import android.provider.Settings
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import com.jarvisassistant.domain.actions.AndroidCommandExecutor
@@ -58,6 +62,10 @@ class AndroidActionDispatcher(
             "get_app_usage" -> getAppUsage(request)
             "set_study_mode" -> setStudyMode(request)
             "schedule_routine" -> scheduleRoutine(request)
+            "set_dnd" -> setDnd(request)
+            "set_timer" -> setTimer(request)
+            "open_calendar" -> openCalendar(request)
+            "get_schedule" -> getSchedule(request)
             else -> result(request, ExecutionStatus.BLOCKED, "Action '${request.action}' is not in the Android allowlist.", errorCode = "ACTION_NOT_ALLOWLISTED")
         }
     }
@@ -261,15 +269,137 @@ class AndroidActionDispatcher(
 
     private fun setStudyMode(request: CommandRequest): CommandResult {
         val enable = request.parameters["enabled"]?.lowercase() != "off"
-        studyPrefs.setStudyModeActive(enable)
+        val duration = request.parameters["duration_minutes"]?.toIntOrNull() ?: studyPrefs.getDurationMinutes()
+        val customApps = request.parameters["restricted_apps"]
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+        if (!customApps.isNullOrEmpty()) {
+            studyPrefs.setRestrictedApps(customApps)
+        }
+        studyPrefs.setStudySession(active = enable, durationMinutes = duration)
         onStudyModeChanged(enable)
         val guardActive = studyPrefs.isAccessibilityGuardEnabled()
+        val usageActive = studyPrefs.isUsageAccessGranted()
         val detail = when {
-            enable && guardActive -> "Study Mode enabled with active OS Accessibility app guard."
-            enable -> "Study Mode enabled. Enable JARVIS Study Guard in Accessibility Settings to enforce app blocking."
+            enable && guardActive ->
+                "Study Mode enabled for $duration minutes with active Accessibility app guard."
+            enable && usageActive ->
+                "Study Mode enabled for $duration minutes (UsageStats monitoring active; enable JARVIS Accessibility Guard for instant redirection)."
+            enable ->
+                "Study Mode timer started ($duration min). Enable JARVIS Accessibility Guard in Android Settings to block apps automatically."
             else -> "Study Mode deactivated."
         }
-        return result(request, ExecutionStatus.SUCCESS, detail, data = mapOf("enabled" to enable.toString(), "accessibility_guard" to guardActive.toString()))
+        return result(
+            request,
+            ExecutionStatus.SUCCESS,
+            detail,
+            data = mapOf(
+                "enabled" to enable.toString(),
+                "duration_minutes" to duration.toString(),
+                "accessibility_guard" to guardActive.toString(),
+            ),
+        )
+    }
+
+    private fun setDnd(request: CommandRequest): CommandResult {
+        val enable = request.parameters["enabled"]?.lowercase() != "off"
+        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!nm.isNotificationPolicyAccessGranted) {
+            val settingsIntent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { appContext.startActivity(settingsIntent) }
+            return result(
+                request,
+                ExecutionStatus.BLOCKED,
+                "Notification Policy Access is required for Do Not Disturb. Opened Android DND access settings.",
+                errorCode = "DND_PERMISSION_REQUIRED",
+            )
+        }
+        val filter = if (enable) NotificationManager.INTERRUPTION_FILTER_PRIORITY else NotificationManager.INTERRUPTION_FILTER_ALL
+        nm.setInterruptionFilter(filter)
+        return result(
+            request,
+            ExecutionStatus.SUCCESS,
+            "Do Not Disturb turned ${if (enable) "on" else "off"}.",
+            data = mapOf("enabled" to enable.toString()),
+        )
+    }
+
+    private fun setTimer(request: CommandRequest): CommandResult {
+        val seconds = request.parameters["duration_seconds"]?.toIntOrNull()
+            ?: ((request.parameters["duration_minutes"]?.toIntOrNull() ?: 0) * 60)
+        if (seconds <= 0) {
+            return result(request, ExecutionStatus.CLARIFICATION_REQUIRED, "Specify a positive timer duration.", errorCode = "INVALID_TIMER")
+        }
+        val label = request.parameters["label"]?.takeIf { it.isNotBlank() } ?: "JARVIS Timer"
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+            putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+            putExtra(AlarmClock.EXTRA_MESSAGE, label)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (intent.resolveActivity(appContext.packageManager) == null) {
+            return result(request, ExecutionStatus.UNSUPPORTED, "No Clock app found to handle timer intents.", errorCode = "NO_CLOCK_APP")
+        }
+        appContext.startActivity(intent)
+        val desc = if (seconds >= 60 && seconds % 60 == 0) "${seconds / 60} minute(s)" else "$seconds second(s)"
+        return result(request, ExecutionStatus.SUCCESS, "Started $desc timer '$label'.", data = mapOf("seconds" to seconds.toString()))
+    }
+
+    private fun openCalendar(request: CommandRequest): CommandResult {
+        val calIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_APP_CALENDAR)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val fallbackUri = Intent(Intent.ACTION_VIEW, CalendarContract.CONTENT_URI.buildUpon().appendPath("time").build()).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val chosen = when {
+            calIntent.resolveActivity(appContext.packageManager) != null -> calIntent
+            fallbackUri.resolveActivity(appContext.packageManager) != null -> fallbackUri
+            else -> null
+        } ?: return result(request, ExecutionStatus.UNSUPPORTED, "No calendar application found on this device.", errorCode = "NO_CALENDAR_APP")
+        appContext.startActivity(chosen)
+        return result(request, ExecutionStatus.SUCCESS, "Opened Calendar on Android.")
+    }
+
+    private fun getSchedule(request: CommandRequest): CommandResult {
+        val granted = ContextCompat.checkSelfPermission(appContext, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            return result(
+                request,
+                ExecutionStatus.BLOCKED,
+                "Calendar permission (READ_CALENDAR) is required to read your schedule.",
+                errorCode = "CALENDAR_PERMISSION_REQUIRED",
+            )
+        }
+        val start = System.currentTimeMillis()
+        val end = start + 24L * 60L * 60L * 1000L
+        val uri = CalendarContract.Instances.CONTENT_URI.buildUpon()
+            .appendPath(start.toString())
+            .appendPath(end.toString())
+            .build()
+        val titles = mutableListOf<String>()
+        appContext.contentResolver.query(
+            uri,
+            arrayOf(CalendarContract.Instances.TITLE, CalendarContract.Instances.BEGIN),
+            null,
+            null,
+            "${CalendarContract.Instances.BEGIN} ASC",
+        )?.use { cursor ->
+            while (cursor.moveToNext() && titles.size < 5) {
+                val title = cursor.getString(0)?.takeIf { it.isNotBlank() } ?: "Untitled event"
+                titles.add(title)
+            }
+        }
+        val msg = if (titles.isEmpty()) {
+            "No calendar events scheduled in the next 24 hours."
+        } else {
+            "Upcoming events: ${titles.joinToString("; ")}."
+        }
+        return result(request, ExecutionStatus.SUCCESS, msg, data = mapOf("count" to titles.size.toString()))
     }
 
     private fun scheduleRoutine(request: CommandRequest): CommandResult {

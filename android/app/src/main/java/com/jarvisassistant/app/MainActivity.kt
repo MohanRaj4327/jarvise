@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -18,6 +19,7 @@ import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
 import com.jarvisassistant.data.actions.AndroidActionDispatcher
 import com.jarvisassistant.data.actions.AndroidScreenshotManager
+import com.jarvisassistant.data.actions.StudyModePreferences
 import com.jarvisassistant.data.companion.JarvisWebSocketClient
 import com.jarvisassistant.data.companion.OkHttpCompanionClient
 import com.jarvisassistant.data.companion.WebSocketStatus
@@ -34,6 +36,7 @@ import com.jarvisassistant.features.dashboard.TtsBackend
 import com.jarvisassistant.features.main.ConversationStorageBridge
 import com.jarvisassistant.features.main.CredentialStorageBridge
 import com.jarvisassistant.features.main.JarvisMainViewModel
+import com.jarvisassistant.features.main.StudyModeBridge
 import com.jarvisassistant.features.main.VoiceBridge
 import com.jarvisassistant.features.main.WebSocketBridge
 import com.jarvisassistant.ui.JarvisAppRoot
@@ -159,6 +162,25 @@ class MainActivity : ComponentActivity(), VoiceBridge {
                 override fun disconnect() = webSocketClient.disconnect()
             },
         )
+        val studyPrefs = StudyModePreferences(this)
+        mainViewModel.attachStudyModeBridge(
+            object : StudyModeBridge {
+                override fun isStudyModeActive(): Boolean = studyPrefs.isStudyModeActive()
+                override fun getRemainingMinutes(): Int? = studyPrefs.getRemainingMinutes()
+                override fun getBlockedAttempts(): Int = studyPrefs.getBlockedAttemptsCount()
+                override fun getRestrictedApps(): List<String> = studyPrefs.getRestrictedApps()
+                override fun setRestrictedApps(apps: List<String>) = studyPrefs.setRestrictedApps(apps)
+                override fun setDurationMinutes(minutes: Int) = studyPrefs.setDurationMinutes(minutes)
+                override fun isAccessibilityGuardEnabled(): Boolean = studyPrefs.isAccessibilityGuardEnabled()
+                override fun isUsageAccessGranted(): Boolean = studyPrefs.isUsageAccessGranted()
+                override fun openAccessibilitySettings() {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
+                override fun openUsageAccessSettings() {
+                    startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                }
+            }
+        )
         syncRuntimePermissions()
         registerWakeReceiver()
 
@@ -172,6 +194,7 @@ class MainActivity : ComponentActivity(), VoiceBridge {
     override fun onResume() {
         super.onResume()
         syncRuntimePermissions()
+        mainViewModel.syncStudyModeState()
         mainViewModel.refreshBatteryTelemetry()
     }
 

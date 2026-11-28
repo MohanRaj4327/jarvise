@@ -163,6 +163,10 @@ fun JarvisAppRoot(viewModel: JarvisMainViewModel) {
                 FocusAndRoutinesScreen(
                     state = state,
                     onToggleStudyMode = viewModel::toggleStudyMode,
+                    onToggleRestrictedApp = viewModel::toggleRestrictedApp,
+                    onSelectStudyDuration = viewModel::selectStudyDuration,
+                    onOpenAccessibilitySettings = viewModel::openAccessibilityGuardSettings,
+                    onOpenUsageAccessSettings = viewModel::openUsageAccessGuardSettings,
                     onToggleRoutine = viewModel::toggleRoutine,
                     onTriggerCrossDeviceRoutine = viewModel::triggerCrossDeviceRoutine,
                 )
