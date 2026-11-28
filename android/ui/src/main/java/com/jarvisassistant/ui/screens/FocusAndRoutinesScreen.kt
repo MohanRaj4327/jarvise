@@ -13,7 +13,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,6 +34,7 @@ fun FocusAndRoutinesScreen(
     state: JarvisUiState,
     onToggleStudyMode: (Boolean) -> Unit,
     onToggleRoutine: (String) -> Unit,
+    onTriggerCrossDeviceRoutine: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -104,6 +108,35 @@ fun FocusAndRoutinesScreen(
                         checked = routine.enabled,
                         onCheckedChange = { onToggleRoutine(routine.id) },
                     )
+                }
+            }
+        }
+
+        HudCard {
+            Text(
+                text = "CROSS-DEVICE AUTOMATIONS",
+                style = MaterialTheme.typography.labelSmall,
+                color = JarvisCyan,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Coordinated workflows across your phone and paired Windows 11 PC.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = JarvisTextMuted,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(onClick = { onTriggerCrossDeviceRoutine("deep_study_sync") }) {
+                    Text("Deep Study Sync")
+                }
+                FilledTonalButton(onClick = { onTriggerCrossDeviceRoutine("morning_briefing_sync") }) {
+                    Text("Morning Briefing")
+                }
+                OutlinedButton(onClick = { onTriggerCrossDeviceRoutine("lockdown_sync") }) {
+                    Text("Lockdown Sync")
                 }
             }
         }

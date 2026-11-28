@@ -8,6 +8,7 @@ from jarvis.core.contracts import (
     AssistantQueryRequest,
     AssistantQueryResponse,
     AuditEntry,
+    ClientStepResultsRequest,
     CommandRequest,
     CommandResult,
     ConversationHistoryResponse,
@@ -17,6 +18,9 @@ from jarvis.core.contracts import (
     PairingCompleteResponse,
     PairingInitRequest,
     PairingInitResponse,
+    RoutineDefinition,
+    RoutineTriggerRequest,
+    RoutineTriggerResponse,
     TtsRequest,
     TtsResponse,
     VoiceStatusResponse,
@@ -141,6 +145,47 @@ def create_v1_router() -> APIRouter:
     ) -> AssistantQueryResponse:
         orchestrator = request.app.state.orchestrator
         return orchestrator.handle_query(payload, device_id=device.device_id)
+
+    @router.post("/assistant/step-results")
+    def submit_client_step_results(
+        payload: ClientStepResultsRequest,
+        request: Request,
+        device: PairedDevice = Depends(require_auth),
+    ) -> dict[str, object]:
+        orchestrator = request.app.state.orchestrator
+        summary = orchestrator.record_client_step_results(
+            conversation_id=payload.conversation_id,
+            results=payload.results,
+            device_id=device.device_id,
+        )
+        return {
+            "recorded": True,
+            "conversation_id": payload.conversation_id,
+            "count": len(payload.results),
+            "summary": summary,
+        }
+
+    @router.get("/automation/routines", response_model=list[RoutineDefinition])
+    def list_routines(
+        request: Request,
+        _: PairedDevice = Depends(require_auth),
+    ) -> list[RoutineDefinition]:
+        engine = request.app.state.automation_engine
+        return engine.list_routines()
+
+    @router.post("/automation/trigger", response_model=RoutineTriggerResponse)
+    def trigger_routine(
+        payload: RoutineTriggerRequest,
+        request: Request,
+        device: PairedDevice = Depends(require_auth),
+    ) -> RoutineTriggerResponse:
+        engine = request.app.state.automation_engine
+        return engine.trigger(
+            routine_id=payload.routine_id,
+            device_id=device.device_id,
+            confirmed=payload.confirmed,
+            conversation_id=payload.conversation_id,
+        )
 
     @router.get("/conversations/{conversation_id}", response_model=ConversationHistoryResponse)
     def get_conversation(

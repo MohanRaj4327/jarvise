@@ -184,3 +184,31 @@ class VoiceStatusResponse(BaseModel):
     piper_configured: bool
     piper_ready: bool
     default_voice: str
+
+
+class ClientStepResultsRequest(BaseModel):
+    conversation_id: str
+    results: list[CommandResult] = Field(default_factory=list)
+
+
+class RoutineDefinition(BaseModel):
+    routine_id: str
+    name: str
+    description: str
+    requires_confirmation: bool = False
+    windows_actions: list[str] = Field(default_factory=list)
+    android_actions: list[str] = Field(default_factory=list)
+
+
+class RoutineTriggerRequest(BaseModel):
+    routine_id: str
+    confirmed: bool = False
+    conversation_id: str | None = None
+
+
+class RoutineTriggerResponse(BaseModel):
+    routine_id: str
+    status: ExecutionStatus
+    message: str
+    windows_results: list[CommandResult] = Field(default_factory=list)
+    pending_client_steps: list[CommandRequest] = Field(default_factory=list)

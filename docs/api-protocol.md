@@ -11,6 +11,9 @@ Base path: `/api/v1`
 - `GET /api/v1/devices` — Authenticated list of paired devices (secrets omitted).
 - `DELETE /api/v1/devices/{device_id}` — Authenticated device revocation.
 - `POST /api/v1/assistant/query` — Natural-language understanding (Gemini `gemini-4-hydrogen` + deterministic offline fallback), multi-turn context, multi-step planning, confirmation gating, and truthful Windows execution (`pending_client_steps` returned for Android).
+- `POST /api/v1/assistant/step-results` — Closed-loop reporting of Android-executed `pending_client_steps` back into Windows conversation memory.
+- `GET /api/v1/automation/routines` — Authenticated list of cross-device automation routines.
+- `POST /api/v1/automation/trigger` — Triggers an allowlisted cross-device routine (`deep_study_sync`, `morning_briefing_sync`, `lockdown_sync`).
 - `GET /api/v1/conversations/{conversation_id}` — Authenticated conversation turn history and pending confirmations.
 - `DELETE /api/v1/conversations/{conversation_id}` — Authenticated deletion of a stored conversation thread.
 - `POST /api/v1/commands/execute` — Direct typed execution of an allowlisted Windows action.

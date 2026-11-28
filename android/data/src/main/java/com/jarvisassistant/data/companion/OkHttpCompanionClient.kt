@@ -9,6 +9,7 @@ import com.jarvisassistant.domain.ai.StepExecutionState
 import com.jarvisassistant.domain.companion.CompanionClient
 import com.jarvisassistant.domain.companion.CompanionCredentials
 import com.jarvisassistant.domain.companion.CompanionHealthStatus
+import com.jarvisassistant.domain.companion.CrossDeviceRoutineResult
 import com.jarvisassistant.domain.companion.PairingInitResult
 import com.jarvisassistant.domain.companion.RemoteTtsAudio
 import com.jarvisassistant.domain.model.CommandRequest
@@ -138,6 +139,61 @@ class OkHttpCompanionClient(
 
         return executeSigned("POST", credentials, "/api/v1/assistant/query", payload) { body ->
             parseAssistantResponse(JSONObject(body))
+        }
+    }
+
+    override suspend fun reportClientStepResults(
+        credentials: CompanionCredentials,
+        conversationId: String,
+        results: List<CommandResult>,
+    ): Result<Unit> {
+        val arr = JSONArray().apply {
+            results.forEach { res ->
+                val dataObj = JSONObject().apply {
+                    res.data.forEach { (k, v) -> put(k, v) }
+                }
+                put(
+                    JSONObject()
+                        .put("request_id", res.requestId)
+                        .put("status", res.status.name.lowercase())
+                        .put("target_device", res.targetDevice.name.lowercase())
+                        .put("action", res.action)
+                        .put("message", res.message)
+                        .put("data", dataObj)
+                        .apply { if (res.errorCode != null) put("error_code", res.errorCode) }
+                )
+            }
+        }
+        val payload = JSONObject()
+            .put("conversation_id", conversationId)
+            .put("results", arr)
+            .toString()
+        return executeSigned("POST", credentials, "/api/v1/assistant/step-results", payload) { Unit }
+    }
+
+    override suspend fun triggerCrossDeviceRoutine(
+        credentials: CompanionCredentials,
+        routineId: String,
+        confirmed: Boolean,
+        conversationId: String?,
+    ): Result<CrossDeviceRoutineResult> {
+        val payload = JSONObject()
+            .put("routine_id", routineId)
+            .put("confirmed", confirmed)
+            .apply { if (conversationId != null) put("conversation_id", conversationId) }
+            .toString()
+        return executeSigned("POST", credentials, "/api/v1/automation/trigger", payload) { body ->
+            val obj = JSONObject(body)
+            val statusStr = obj.optString("status", "failed").uppercase()
+            val status = runCatching { ExecutionStatus.valueOf(statusStr) }.getOrDefault(ExecutionStatus.FAILED)
+            val clientArr = obj.optJSONArray("pending_client_steps") ?: JSONArray()
+            val steps = parseClientSteps(clientArr)
+            CrossDeviceRoutineResult(
+                routineId = obj.getString("routine_id"),
+                status = status,
+                message = obj.getString("message"),
+                pendingClientSteps = steps,
+            )
         }
     }
 
@@ -303,25 +359,7 @@ class OkHttpCompanionClient(
         }
 
         val clientArr = obj.optJSONArray("pending_client_steps") ?: JSONArray()
-        val clientSteps = buildList {
-            for (i in 0 until clientArr.length()) {
-                val cs = clientArr.getJSONObject(i)
-                val paramsObj = cs.optJSONObject("parameters")
-                val params = buildMap {
-                    paramsObj?.keys()?.forEach { k -> put(k, paramsObj.opt(k)?.toString().orEmpty()) }
-                }
-                add(
-                    CommandRequest(
-                        requestId = cs.getString("request_id"),
-                        targetDevice = TargetDevice.ANDROID,
-                        action = cs.getString("action"),
-                        parameters = params,
-                        confirmed = cs.optBoolean("confirmed", false),
-                        conversationId = if (cs.isNull("conversation_id")) null else cs.optString("conversation_id"),
-                    )
-                )
-            }
-        }
+        val clientSteps = parseClientSteps(clientArr)
 
         return AssistantQueryResponse(
             conversationId = obj.getString("conversation_id"),
@@ -334,5 +372,25 @@ class OkHttpCompanionClient(
             pendingConfirmations = confirmations,
             pendingClientSteps = clientSteps,
         )
+    }
+
+    private fun parseClientSteps(clientArr: JSONArray): List<CommandRequest> = buildList {
+        for (i in 0 until clientArr.length()) {
+            val cs = clientArr.getJSONObject(i)
+            val paramsObj = cs.optJSONObject("parameters")
+            val params = buildMap {
+                paramsObj?.keys()?.forEach { k -> put(k, paramsObj.opt(k)?.toString().orEmpty()) }
+            }
+            add(
+                CommandRequest(
+                    requestId = cs.getString("request_id"),
+                    targetDevice = TargetDevice.ANDROID,
+                    action = cs.getString("action"),
+                    parameters = params,
+                    confirmed = cs.optBoolean("confirmed", false),
+                    conversationId = if (cs.isNull("conversation_id")) null else cs.optString("conversation_id"),
+                )
+            )
+        }
     }
 }

@@ -9,6 +9,7 @@ from jarvis.ai.conversation_store import ConversationStore
 from jarvis.ai.orchestrator import AssistantOrchestrator
 from jarvis.ai.planner import GeminiPlanner, GenAIClientProtocol
 from jarvis.api.v1 import create_v1_router
+from jarvis.automation.engine import AutomationEngine
 from jarvis.core.config import Settings, get_settings
 from jarvis.core.logging_config import configure_logging
 from jarvis.security.auth_dependency import RequestAuthenticator
@@ -48,6 +49,7 @@ def create_app(
         conversation_store=conversation_store,
         dispatcher=dispatcher,
     )
+    automation_engine = AutomationEngine(dispatcher=dispatcher)
     voice_synthesizer = VoiceSynthesizer(
         gemini_api_key=cfg.gemini_api_key,
         gemini_tts_model=cfg.gemini_tts_model,
@@ -74,6 +76,7 @@ def create_app(
     app.state.conversation_store = conversation_store
     app.state.planner = planner
     app.state.orchestrator = orchestrator
+    app.state.automation_engine = automation_engine
     app.state.voice_synthesizer = voice_synthesizer
 
     app.include_router(create_v1_router())

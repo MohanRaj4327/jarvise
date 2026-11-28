@@ -162,6 +162,7 @@ fun JarvisAppRoot(viewModel: JarvisMainViewModel) {
                     state = state,
                     onToggleStudyMode = viewModel::toggleStudyMode,
                     onToggleRoutine = viewModel::toggleRoutine,
+                    onTriggerCrossDeviceRoutine = viewModel::triggerCrossDeviceRoutine,
                 )
             }
             composable(JarvisDestination.SETTINGS.route) {

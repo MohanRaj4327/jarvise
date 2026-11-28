@@ -4,6 +4,7 @@ import com.jarvisassistant.domain.ai.AssistantQueryRequest
 import com.jarvisassistant.domain.ai.AssistantQueryResponse
 import com.jarvisassistant.domain.model.CommandRequest
 import com.jarvisassistant.domain.model.CommandResult
+import com.jarvisassistant.domain.model.ExecutionStatus
 
 data class PairingInitResult(
     val pairingId: String,
@@ -34,6 +35,13 @@ data class RemoteTtsAudio(
     val detail: String,
 )
 
+data class CrossDeviceRoutineResult(
+    val routineId: String,
+    val status: ExecutionStatus,
+    val message: String,
+    val pendingClientSteps: List<CommandRequest> = emptyList(),
+)
+
 interface CompanionClient {
     suspend fun checkHealth(baseUrl: String): Result<CompanionHealthStatus>
     suspend fun initiatePairing(baseUrl: String, clientName: String): Result<PairingInitResult>
@@ -51,6 +59,19 @@ interface CompanionClient {
         credentials: CompanionCredentials,
         request: AssistantQueryRequest,
     ): Result<AssistantQueryResponse>
+
+    suspend fun reportClientStepResults(
+        credentials: CompanionCredentials,
+        conversationId: String,
+        results: List<CommandResult>,
+    ): Result<Unit> = Result.success(Unit)
+
+    suspend fun triggerCrossDeviceRoutine(
+        credentials: CompanionCredentials,
+        routineId: String,
+        confirmed: Boolean = false,
+        conversationId: String? = null,
+    ): Result<CrossDeviceRoutineResult> = Result.failure(UnsupportedOperationException("Not implemented"))
 
     suspend fun synthesizeTts(
         credentials: CompanionCredentials,

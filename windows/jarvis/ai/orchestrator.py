@@ -212,6 +212,27 @@ class AssistantOrchestrator:
             pending_client_steps=pending_client_steps,
         )
 
+    def record_client_step_results(
+        self,
+        conversation_id: str,
+        results: list,
+        device_id: str,
+    ) -> str:
+        """Record actual Android-side execution outcomes back into conversation memory."""
+        if not results:
+            return "No client step results provided."
+        summary = " ".join(
+            f"[{r.target_device.value}:{r.action}={r.status.value}] {r.message}"
+            for r in results
+        )
+        self._store.append_turns(
+            conversation_id=conversation_id,
+            user_text=f"Client execution report from {device_id}",
+            assistant_text=summary,
+            intent="client_step_report",
+        )
+        return summary
+
     def _map_result_status(self, status: ExecutionStatus) -> StepExecutionState:
         mapping = {
             ExecutionStatus.SUCCESS: StepExecutionState.SUCCESS,

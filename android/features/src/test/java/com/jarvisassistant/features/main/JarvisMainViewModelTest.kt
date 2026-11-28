@@ -10,6 +10,7 @@ import com.jarvisassistant.domain.ai.StepExecutionState
 import com.jarvisassistant.domain.companion.CompanionClient
 import com.jarvisassistant.domain.companion.CompanionCredentials
 import com.jarvisassistant.domain.companion.CompanionHealthStatus
+import com.jarvisassistant.domain.companion.CrossDeviceRoutineResult
 import com.jarvisassistant.domain.companion.PairingInitResult
 import com.jarvisassistant.domain.companion.RemoteTtsAudio
 import com.jarvisassistant.domain.model.CommandRequest
@@ -194,6 +195,7 @@ class JarvisMainViewModelTest {
         }
 
         var networkDown = false
+        val reportedResults = mutableListOf<CommandResult>()
         val client = object : CompanionClient {
             override suspend fun checkHealth(baseUrl: String) = Result.success(
                 CompanionHealthStatus("JARVIS", "2.0.0", geminiConfigured = true, pairedDevicesCount = 1),
@@ -254,6 +256,33 @@ class JarvisMainViewModelTest {
 
             override suspend fun synthesizeTts(credentials: CompanionCredentials, text: String, backend: String) =
                 Result.success(RemoteTtsAudio(false, "android_tts_fallback", null, true, "fallback"))
+
+            override suspend fun reportClientStepResults(
+                credentials: CompanionCredentials,
+                conversationId: String,
+                results: List<CommandResult>,
+            ): Result<Unit> {
+                reportedResults.addAll(results)
+                return Result.success(Unit)
+            }
+
+            override suspend fun triggerCrossDeviceRoutine(
+                credentials: CompanionCredentials,
+                routineId: String,
+                confirmed: Boolean,
+                conversationId: String?,
+            ): Result<CrossDeviceRoutineResult> {
+                return Result.success(
+                    CrossDeviceRoutineResult(
+                        routineId = routineId,
+                        status = ExecutionStatus.SUCCESS,
+                        message = "Triggered $routineId on Windows.",
+                        pendingClientSteps = listOf(
+                            CommandRequest("auto-1", TargetDevice.ANDROID, "set_study_mode", mapOf("enabled" to "on"), confirmed = true),
+                        ),
+                    )
+                )
+            }
         }
 
         val androidCalls = mutableListOf<String>()
@@ -278,10 +307,15 @@ class JarvisMainViewModelTest {
 
         vm.submitQuery("Turn on flashlight and lock my PC")
         assertTrue(androidCalls.contains("toggle_flashlight"))
+        assertEquals(1, reportedResults.size)
         assertNotNull(vm.uiState.value.pendingConfirmation)
 
         vm.resolveConfirmation(approved = true)
         assertNull(vm.uiState.value.pendingConfirmation)
+        assertEquals("SUCCESS", vm.uiState.value.chatEntries.last().statusBadge)
+
+        vm.triggerCrossDeviceRoutine("deep_study_sync")
+        assertTrue(androidCalls.contains("set_study_mode"))
         assertEquals("SUCCESS", vm.uiState.value.chatEntries.last().statusBadge)
 
         networkDown = true

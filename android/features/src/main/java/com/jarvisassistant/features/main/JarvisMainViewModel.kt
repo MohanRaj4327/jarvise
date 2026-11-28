@@ -518,10 +518,12 @@ class JarvisMainViewModel(
         conversationId = resp.conversationId
 
         val androidResults = mutableListOf<String>()
+        val executedClientOutcomes = mutableListOf<com.jarvisassistant.domain.model.CommandResult>()
         val exec = androidExecutor
         if (exec != null && resp.pendingClientSteps.isNotEmpty()) {
             for (step in resp.pendingClientSteps) {
                 val res = exec.execute(step)
+                executedClientOutcomes.add(res)
                 androidResults.add(res.message)
                 res.data["battery_percent"]?.toIntOrNull()?.let { pct ->
                     _uiState.update { it.copy(batteryPercent = pct) }
@@ -530,6 +532,9 @@ class JarvisMainViewModel(
                     val enabled = res.data["enabled"] == "true"
                     _uiState.update { it.copy(studyModeActive = enabled) }
                 }
+            }
+            if (executedClientOutcomes.isNotEmpty()) {
+                client.reportClientStepResults(creds, resp.conversationId, executedClientOutcomes)
             }
         }
 
@@ -718,10 +723,84 @@ class JarvisMainViewModel(
         voiceBridge?.speak(text, backend)
     }
 
+    fun triggerCrossDeviceRoutine(routineId: String, confirmed: Boolean = false) {
+        val client = companionClient
+        val creds = activeCredentials
+        if (!_uiState.value.pcPaired || client == null || creds == null) {
+            val note = ChatEntry(
+                id = UUID.randomUUID().toString(),
+                isUser = false,
+                text = "Pair your Windows companion first to run cross-device routine '$routineId'.",
+                timestampLabel = "Now",
+                statusBadge = "PAIR PC",
+            )
+            _uiState.update { it.copy(chatEntries = it.chatEntries + note, statusHeadline = "Pair PC for cross-device routines") }
+            return
+        }
+
+        viewModelScope.launch {
+            client.triggerCrossDeviceRoutine(creds, routineId, confirmed, conversationId)
+                .onSuccess { res ->
+                    if (res.status == ExecutionStatus.CONFIRMATION_REQUIRED) {
+                        _uiState.update {
+                            it.copy(
+                                pendingConfirmation = PendingConfirmation(
+                                    id = "routine:$routineId",
+                                    title = "Confirm Cross-Device Routine",
+                                    description = res.message,
+                                    targetDevice = "windows",
+                                    action = "routine:$routineId",
+                                )
+                            )
+                        }
+                        return@onSuccess
+                    }
+                    val exec = androidExecutor
+                    val clientNotes = mutableListOf<String>()
+                    if (exec != null) {
+                        for (step in res.pendingClientSteps) {
+                            val r = exec.execute(step)
+                            clientNotes.add(r.message)
+                            if (r.action == "set_study_mode" && r.status == ExecutionStatus.SUCCESS) {
+                                _uiState.update { it.copy(studyModeActive = r.data["enabled"] == "true") }
+                            }
+                        }
+                    }
+                    val fullMsg = (listOf(res.message) + clientNotes).joinToString(" ").trim()
+                    _uiState.update {
+                        it.copy(
+                            statusHeadline = fullMsg,
+                            chatEntries = it.chatEntries + ChatEntry(
+                                id = UUID.randomUUID().toString(),
+                                isUser = false,
+                                text = fullMsg,
+                                timestampLabel = "Now",
+                                statusBadge = res.status.name,
+                            ),
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(statusHeadline = "Routine '$routineId' failed: ${err.message}")
+                    }
+                }
+        }
+    }
+
     fun resolveConfirmation(approved: Boolean) {
         val pending = _uiState.value.pendingConfirmation ?: return
         val step = pendingStepForConfirmation
         pendingStepForConfirmation = null
+
+        if (pending.action.startsWith("routine:")) {
+            val routineId = pending.action.removePrefix("routine:")
+            _uiState.update { it.copy(pendingConfirmation = null) }
+            if (approved) {
+                triggerCrossDeviceRoutine(routineId, confirmed = true)
+            }
+            return
+        }
 
         val client = companionClient
         val creds = activeCredentials
