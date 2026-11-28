@@ -17,10 +17,13 @@ class PairingSession:
     client_name: str
     expires_at: int
     used: bool = False
+    failed_attempts: int = 0
 
 
 class PairingManager:
     """Manages short-lived pairing challenges with 6-digit one-time PIN verification."""
+
+    MAX_FAILED_ATTEMPTS = 5
 
     def __init__(self, device_store: DeviceStore, ttl_seconds: int = 180) -> None:
         self._device_store = device_store
@@ -64,7 +67,10 @@ class PairingManager:
                 raise ValueError("Pairing session already used")
             if ts > session.expires_at:
                 raise ValueError("Pairing session expired")
+            if session.failed_attempts >= self.MAX_FAILED_ATTEMPTS:
+                raise PermissionError("Pairing session locked after too many invalid PIN attempts")
             if not hmac.compare_digest(session.pin, pin.strip()):
+                session.failed_attempts += 1
                 raise PermissionError("Invalid pairing PIN")
             session.used = True
 

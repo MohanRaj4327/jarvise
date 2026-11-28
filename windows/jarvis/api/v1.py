@@ -1,9 +1,11 @@
 """Version 1 API router with pairing, HMAC auth, telemetry, and command execution."""
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect, status
+from pydantic import BaseModel
 
 from jarvis.actions.registry import SUPPORTED_WINDOWS_ACTIONS
 from jarvis.actions.system_info import collect_system_info
+from jarvis.ai.memory_store import MemoryEntry
 from jarvis.core.contracts import (
     AssistantQueryRequest,
     AssistantQueryResponse,
@@ -26,6 +28,10 @@ from jarvis.core.contracts import (
     VoiceStatusResponse,
 )
 from jarvis.security.device_store import PairedDevice
+
+
+class _MemoryPutRequest(BaseModel):
+    value: str
 
 
 def create_v1_router() -> APIRouter:
@@ -74,6 +80,10 @@ def create_v1_router() -> APIRouter:
 
     @router.post("/pair/init", response_model=PairingInitResponse)
     def pair_init(payload: PairingInitRequest, request: Request) -> PairingInitResponse:
+        limiter = request.app.state.rate_limiter
+        client_key = f"pair:{request.client.host if request.client else 'local'}"
+        if not limiter.allow(client_key):
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many pairing requests")
         pairing = request.app.state.pairing_manager
         logger = request.app.state.logger
         session = pairing.create_session(client_name=payload.client_name)
@@ -143,8 +153,38 @@ def create_v1_router() -> APIRouter:
         request: Request,
         device: PairedDevice = Depends(require_auth),
     ) -> AssistantQueryResponse:
+        limiter = request.app.state.rate_limiter
+        if not limiter.allow(f"query:{device.device_id}"):
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limit exceeded")
         orchestrator = request.app.state.orchestrator
         return orchestrator.handle_query(payload, device_id=device.device_id)
+
+    @router.get("/memory", response_model=list[MemoryEntry])
+    def list_memories(
+        request: Request,
+        _: PairedDevice = Depends(require_auth),
+    ) -> list[MemoryEntry]:
+        return request.app.state.memory_store.list_all()
+
+    @router.put("/memory/{key}", response_model=MemoryEntry)
+    def set_memory(
+        key: str,
+        payload: _MemoryPutRequest,
+        request: Request,
+        _: PairedDevice = Depends(require_auth),
+    ) -> MemoryEntry:
+        return request.app.state.memory_store.set(key, payload.value)
+
+    @router.delete("/memory/{key}")
+    def delete_memory(
+        key: str,
+        request: Request,
+        _: PairedDevice = Depends(require_auth),
+    ) -> dict[str, object]:
+        deleted = request.app.state.memory_store.delete(key)
+        if not deleted:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory key not found")
+        return {"deleted": True, "key": key}
 
     @router.post("/assistant/step-results")
     def submit_client_step_results(

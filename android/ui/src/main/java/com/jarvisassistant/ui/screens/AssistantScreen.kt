@@ -14,8 +14,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -90,7 +90,7 @@ fun AssistantScreen(
                         Icon(Icons.Default.Mic, contentDescription = "Voice", tint = JarvisCyan)
                     }
                     IconButton(onClick = { onSubmitCommand(state.draftInput) }) {
-                        Icon(Icons.Default.Send, contentDescription = "Send", tint = JarvisNominal)
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = JarvisNominal)
                     }
                 }
             },

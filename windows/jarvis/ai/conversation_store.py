@@ -2,6 +2,7 @@
 
 from dataclasses import asdict, dataclass, field
 import json
+import os
 from pathlib import Path
 from threading import Lock
 import time
@@ -78,7 +79,9 @@ class ConversationStore:
                     "pending_confirmations": [c.model_dump() for c in rec.pending_confirmations],
                 }
             )
-        self._store_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        tmp_path = self._store_path.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        os.replace(tmp_path, self._store_path)
 
     def get(self, conversation_id: str) -> ConversationRecord | None:
         with self._lock:

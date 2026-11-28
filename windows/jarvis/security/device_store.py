@@ -102,7 +102,10 @@ class DeviceStore:
             entry = asdict(device)
             entry["shared_secret"] = self._encode_secret(device.shared_secret)
             serialized.append(entry)
-        self._store_path.write_text(json.dumps(serialized, indent=2), encoding="utf-8")
+        self._store_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self._store_path.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(serialized, indent=2), encoding="utf-8")
+        os.replace(tmp_path, self._store_path)
 
     def upsert(self, device: PairedDevice) -> PairedDevice:
         with self._lock:

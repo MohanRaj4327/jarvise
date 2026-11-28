@@ -1,9 +1,11 @@
 """Cross-device AI orchestrator enforcing confirmation gates and truthful execution reporting."""
 
+import re
 import uuid
 
 from jarvis.actions.dispatcher import ActionDispatcher
 from jarvis.ai.conversation_store import ConversationStore
+from jarvis.ai.memory_store import MemoryStore
 from jarvis.ai.planner import GeminiPlanner
 from jarvis.core.contracts import (
     AssistantQueryRequest,
@@ -30,10 +32,12 @@ class AssistantOrchestrator:
         planner: GeminiPlanner,
         conversation_store: ConversationStore,
         dispatcher: ActionDispatcher,
+        memory_store: MemoryStore | None = None,
     ) -> None:
         self._planner = planner
         self._store = conversation_store
         self._dispatcher = dispatcher
+        self._memory = memory_store
 
     def handle_query(
         self,
@@ -81,10 +85,57 @@ class AssistantOrchestrator:
                 device_id=device_id,
             )
 
+        # Handle explicit long-term memory commands ("remember that ..." / "what do you remember")
+        if self._memory is not None:
+            remember_match = re.match(
+                r"^(?:jarvis[,:\s]+)?remember\s+(?:that\s+)?(.+)$",
+                query.text.strip(),
+                flags=re.IGNORECASE,
+            )
+            if remember_match:
+                fact = remember_match.group(1).strip().rstrip(".")
+                key = f"note_{abs(hash(fact)) % 100000}"
+                if " is " in fact:
+                    lhs, rhs = fact.split(" is ", 1)
+                    key = re.sub(r"[^a-z0-9_]+", "_", lhs.strip().lower()).strip("_") or key
+                    val = rhs.strip()
+                else:
+                    val = fact
+                saved = self._memory.set(key, val)
+                reply = f"Saved to long-term memory ({saved.key}: {saved.value})."
+                self._store.append_turns(conv_id, query.text, reply, intent="save_memory")
+                return AssistantQueryResponse(
+                    conversation_id=conv_id,
+                    reply=reply,
+                    intent="save_memory",
+                    brain_mode=BrainMode.OFFLINE_FALLBACK,
+                )
+
+            if any(p in lower_text for p in ("what do you remember", "show my memory", "list memories")):
+                items = self._memory.list_all(limit=10)
+                reply = (
+                    "Saved memory: " + "; ".join(f"{m.key}={m.value}" for m in items)
+                    if items
+                    else "No long-term memories saved yet."
+                )
+                self._store.append_turns(conv_id, query.text, reply, intent="read_memory")
+                return AssistantQueryResponse(
+                    conversation_id=conv_id,
+                    reply=reply,
+                    intent="read_memory",
+                    brain_mode=BrainMode.OFFLINE_FALLBACK,
+                )
+
+        memory_context = (
+            [(m.key, m.value) for m in self._memory.list_all(limit=12)]
+            if self._memory is not None
+            else None
+        )
         plan = self._planner.plan(
             text=query.text,
             history=record.turns,
             source_device=query.source_device,
+            memory_context=memory_context,
         )
 
         if plan.needs_clarification:

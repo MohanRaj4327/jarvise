@@ -13,12 +13,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.School
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -120,7 +120,7 @@ fun DashboardScreen(
                             Icon(Icons.Default.Mic, contentDescription = "Voice Input", tint = JarvisCyan)
                         }
                         IconButton(onClick = { onSubmitCommand(state.draftInput) }) {
-                            Icon(Icons.Default.Send, contentDescription = "Send Command", tint = JarvisNominal)
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send Command", tint = JarvisNominal)
                         }
                     }
                 },

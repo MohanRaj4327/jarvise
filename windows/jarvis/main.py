@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from jarvis.actions.dispatcher import ActionDispatcher
 from jarvis.actions.platform_adapter import WindowsPlatformAdapter
 from jarvis.ai.conversation_store import ConversationStore
+from jarvis.ai.memory_store import MemoryStore
 from jarvis.ai.orchestrator import AssistantOrchestrator
 from jarvis.ai.planner import GeminiPlanner, GenAIClientProtocol
 from jarvis.api.v1 import create_v1_router
@@ -16,6 +17,7 @@ from jarvis.security.auth_dependency import RequestAuthenticator
 from jarvis.security.device_store import DeviceStore
 from jarvis.security.hmac_auth import NonceCache
 from jarvis.security.pairing import PairingManager
+from jarvis.security.rate_limit import SlidingWindowRateLimiter
 from jarvis.voice.tts_service import VoiceSynthesizer
 
 
@@ -38,6 +40,8 @@ def create_app(
     )
     dispatcher = ActionDispatcher(data_dir=cfg.data_dir, adapter=action_adapter)
     conversation_store = ConversationStore(data_dir=cfg.data_dir)
+    memory_store = MemoryStore(data_dir=cfg.data_dir)
+    rate_limiter = SlidingWindowRateLimiter(max_requests=60, window_seconds=60)
     planner = GeminiPlanner(
         api_key=cfg.gemini_api_key,
         model=cfg.gemini_model,
@@ -48,6 +52,7 @@ def create_app(
         planner=planner,
         conversation_store=conversation_store,
         dispatcher=dispatcher,
+        memory_store=memory_store,
     )
     automation_engine = AutomationEngine(dispatcher=dispatcher)
     voice_synthesizer = VoiceSynthesizer(
@@ -74,6 +79,8 @@ def create_app(
     app.state.authenticator = authenticator
     app.state.dispatcher = dispatcher
     app.state.conversation_store = conversation_store
+    app.state.memory_store = memory_store
+    app.state.rate_limiter = rate_limiter
     app.state.planner = planner
     app.state.orchestrator = orchestrator
     app.state.automation_engine = automation_engine

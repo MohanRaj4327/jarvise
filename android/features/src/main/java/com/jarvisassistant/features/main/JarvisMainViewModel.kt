@@ -44,6 +44,13 @@ interface CredentialStorageBridge {
     fun clearCredentials()
 }
 
+interface ConversationStorageBridge {
+    fun loadConversationId(): String?
+    fun saveConversationId(id: String)
+    fun loadHistory(): List<ChatEntry>
+    fun saveHistory(entries: List<ChatEntry>)
+}
+
 class JarvisMainViewModel(
     private val localPlanner: LocalIntentPlanner = LocalIntentPlanner(),
 ) : ViewModel() {
@@ -52,6 +59,7 @@ class JarvisMainViewModel(
     private var androidExecutor: AndroidCommandExecutor? = null
     private var companionClient: CompanionClient? = null
     private var credentialStorage: CredentialStorageBridge? = null
+    private var conversationStorage: ConversationStorageBridge? = null
     private var activeCredentials: CompanionCredentials? = null
 
     private var pendingStepForConfirmation: PlannedStep? = null
@@ -79,6 +87,25 @@ class JarvisMainViewModel(
 
     fun detachAndroidExecutor() {
         androidExecutor = null
+    }
+
+    fun attachConversationStorage(storage: ConversationStorageBridge) {
+        conversationStorage = storage
+        storage.loadConversationId()?.takeIf { it.isNotBlank() }?.let { savedId ->
+            conversationId = savedId
+        }
+        val savedEntries = storage.loadHistory()
+        if (savedEntries.isNotEmpty()) {
+            _uiState.update { it.copy(chatEntries = savedEntries) }
+        }
+    }
+
+    private fun updateChatAndPersist(transform: (JarvisUiState) -> JarvisUiState) {
+        _uiState.update(transform)
+        conversationStorage?.let { store ->
+            store.saveConversationId(conversationId)
+            store.saveHistory(_uiState.value.chatEntries)
+        }
     }
 
     fun attachCompanionBridge(client: CompanionClient, storage: CredentialStorageBridge) {
@@ -572,7 +599,7 @@ class JarvisMainViewModel(
             timestampLabel = "Now",
             statusBadge = badge,
         )
-        _uiState.update { state ->
+        updateChatAndPersist { state ->
             state.copy(
                 assistantMode = AssistantMode.IDLE,
                 chatEntries = state.chatEntries + entry,
@@ -654,7 +681,7 @@ class JarvisMainViewModel(
                 val batteryVal = results.firstNotNullOfOrNull { it.data["battery_percent"]?.toIntOrNull() }
                 val studyVal = results.firstOrNull { it.action == "set_study_mode" && it.status == ExecutionStatus.SUCCESS }
                     ?.data?.get("enabled")?.let { it == "true" }
-                _uiState.update { state ->
+                updateChatAndPersist { state ->
                     state.copy(
                         assistantMode = AssistantMode.IDLE,
                         batteryPercent = batteryVal ?: state.batteryPercent,
@@ -693,7 +720,7 @@ class JarvisMainViewModel(
             statusBadge = badge,
         )
 
-        _uiState.update { state ->
+        updateChatAndPersist { state ->
             state.copy(
                 draftInput = "",
                 assistantMode = AssistantMode.IDLE,

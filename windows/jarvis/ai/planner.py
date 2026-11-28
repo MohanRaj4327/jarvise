@@ -446,12 +446,13 @@ class GeminiPlanner:
         text: str,
         history: list[ConversationTurn],
         source_device: TargetDevice = TargetDevice.ANDROID,
+        memory_context: list[tuple[str, str]] | None = None,
     ) -> PlanResult:
         client = self._get_client()
         if client is None:
             return self._fallback.plan(text, source_device)
 
-        contents = self._format_history(history, text, source_device)
+        contents = self._format_history(history, text, source_device, memory_context)
         try:
             response = client.models.generate_content(
                 model=self._model,
@@ -476,9 +477,14 @@ class GeminiPlanner:
         history: list[ConversationTurn],
         current_text: str,
         source_device: TargetDevice,
+        memory_context: list[tuple[str, str]] | None = None,
     ) -> str:
         recent = history[-8:]
         lines = [f"Source device: {source_device.value}"]
+        if memory_context:
+            lines.append("Long-term user preferences/facts:")
+            for k, v in memory_context:
+                lines.append(f"- {k}: {v}")
         if recent:
             lines.append("Recent conversation:")
             for turn in recent:

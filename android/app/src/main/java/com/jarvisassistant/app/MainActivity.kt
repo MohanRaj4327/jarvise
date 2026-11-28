@@ -19,13 +19,17 @@ import androidx.core.content.ContextCompat
 import com.jarvisassistant.data.actions.AndroidActionDispatcher
 import com.jarvisassistant.data.actions.AndroidScreenshotManager
 import com.jarvisassistant.data.companion.OkHttpCompanionClient
+import com.jarvisassistant.data.memory.LocalConversationStore
+import com.jarvisassistant.data.memory.SavedChatMessage
 import com.jarvisassistant.data.security.AndroidCredentialStore
 import com.jarvisassistant.data.voice.AndroidTextToSpeechEngine
 import com.jarvisassistant.data.voice.JarvisWakeWordForegroundService
 import com.jarvisassistant.data.voice.RemoteAudioPlayer
 import com.jarvisassistant.data.voice.VoiceDictationManager
 import com.jarvisassistant.domain.companion.CompanionCredentials
+import com.jarvisassistant.features.dashboard.ChatEntry
 import com.jarvisassistant.features.dashboard.TtsBackend
+import com.jarvisassistant.features.main.ConversationStorageBridge
 import com.jarvisassistant.features.main.CredentialStorageBridge
 import com.jarvisassistant.features.main.JarvisMainViewModel
 import com.jarvisassistant.features.main.VoiceBridge
@@ -114,9 +118,22 @@ class MainActivity : ComponentActivity(), VoiceBridge {
             },
         )
         credentialStore = AndroidCredentialStore(this)
+        val conversationStore = LocalConversationStore(this)
 
         mainViewModel.attachVoiceBridge(this)
         mainViewModel.attachAndroidExecutor(actionDispatcher)
+        mainViewModel.attachConversationStorage(
+            object : ConversationStorageBridge {
+                override fun loadConversationId(): String? = conversationStore.loadConversationId()
+                override fun saveConversationId(id: String) = conversationStore.saveConversationId(id)
+                override fun loadHistory(): List<ChatEntry> = conversationStore.loadMessages().map {
+                    ChatEntry(it.id, it.isUser, it.text, it.timestampLabel, it.statusBadge)
+                }
+                override fun saveHistory(entries: List<ChatEntry>) = conversationStore.saveMessages(
+                    entries.map { SavedChatMessage(it.id, it.isUser, it.text, it.timestampLabel, it.statusBadge) }
+                )
+            }
+        )
         mainViewModel.attachCompanionBridge(
             client = OkHttpCompanionClient(),
             storage = object : CredentialStorageBridge {
