@@ -10,7 +10,9 @@ Base path: `/api/v1`
 - `POST /api/v1/pair/complete` — Verifies one-time PIN and issues paired device credentials.
 - `GET /api/v1/devices` — Authenticated list of paired devices (secrets omitted).
 - `DELETE /api/v1/devices/{device_id}` — Authenticated device revocation.
-- `POST /api/v1/assistant/query` — Natural-language understanding + multi-step plan + Windows-side execution.
+- `POST /api/v1/assistant/query` — Natural-language understanding (Gemini `gemini-4-hydrogen` + deterministic offline fallback), multi-turn context, multi-step planning, confirmation gating, and truthful Windows execution (`pending_client_steps` returned for Android).
+- `GET /api/v1/conversations/{conversation_id}` — Authenticated conversation turn history and pending confirmations.
+- `DELETE /api/v1/conversations/{conversation_id}` — Authenticated deletion of a stored conversation thread.
 - `POST /api/v1/commands/execute` — Direct typed execution of an allowlisted Windows action.
 - `GET /api/v1/system/info` — Authenticated system metrics & capabilities.
 - `GET /api/v1/audit/logs` — Authenticated recent command audit trail (redacted).

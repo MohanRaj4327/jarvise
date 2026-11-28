@@ -51,4 +51,15 @@ class JarvisMainViewModelTest {
         assertTrue(vm.uiState.value.pcPaired)
         assertFalse(vm.uiState.value.statusHeadline.isBlank())
     }
+
+    @Test
+    fun `clarification and multi-step queries produce accurate status badges`() {
+        val vm = JarvisMainViewModel()
+        vm.submitQuery("Jarvis, call someone")
+        assertEquals("CLARIFY", vm.uiState.value.chatEntries.last().statusBadge)
+
+        vm.updateTransportStatus(ConnectionTransport.LAN_WIFI, paired = true)
+        vm.submitQuery("Jarvis, open YouTube and search for Hukum by Anirudh")
+        assertEquals("PLANNED", vm.uiState.value.chatEntries.last().statusBadge)
+    }
 }

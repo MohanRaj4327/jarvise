@@ -1,6 +1,8 @@
 package com.jarvisassistant.features.main
 
 import androidx.lifecycle.ViewModel
+import com.jarvisassistant.domain.ai.LocalIntentPlanner
+import com.jarvisassistant.domain.model.TargetDevice
 import com.jarvisassistant.features.dashboard.AssistantMode
 import com.jarvisassistant.features.dashboard.ChatEntry
 import com.jarvisassistant.features.dashboard.ConnectionTransport
@@ -14,8 +16,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.UUID
 
-class JarvisMainViewModel : ViewModel() {
+class JarvisMainViewModel(
+    private val localPlanner: LocalIntentPlanner = LocalIntentPlanner(),
+) : ViewModel() {
 
+    private val conversationId: String = "conv-${UUID.randomUUID().toString().take(12)}"
     private val _uiState = MutableStateFlow(JarvisUiState())
     val uiState: StateFlow<JarvisUiState> = _uiState.asStateFlow()
 
@@ -104,32 +109,41 @@ class JarvisMainViewModel : ViewModel() {
             timestampLabel = "Now",
         )
 
-        val lower = text.lowercase()
-        val sensitiveConfirmation = when {
-            "lock my computer" in lower || "lock pc" in lower -> PendingConfirmation(
-                id = UUID.randomUUID().toString(),
-                title = "Confirm Workstation Lock",
-                description = "Lock ${uiState.value.pcDeviceName}? You will need your Windows credentials to unlock.",
-                targetDevice = "windows",
-                action = "lock_workstation",
+        val plan = localPlanner.plan(
+            rawText = text,
+            conversationId = conversationId,
+            sourceDevice = TargetDevice.ANDROID,
+        )
+
+        val firstConfirmation = plan.pendingConfirmations.firstOrNull()
+        val sensitiveConfirmation = firstConfirmation?.let {
+            PendingConfirmation(
+                id = it.stepId,
+                title = it.title,
+                description = it.description,
+                targetDevice = it.targetDevice.name.lowercase(),
+                action = it.action,
             )
-            lower.startsWith("call ") || " call " in lower -> PendingConfirmation(
-                id = UUID.randomUUID().toString(),
-                title = "Confirm Phone Call",
-                description = "Place a phone call requested by: \"$text\"?",
-                targetDevice = "android",
-                action = "call_contact",
-            )
-            else -> null
         }
 
+        val needsPcPair = !_uiState.value.pcPaired &&
+            plan.steps.any { it.targetDevice == TargetDevice.WINDOWS } &&
+            sensitiveConfirmation == null
+
         val replyText = when {
-            sensitiveConfirmation != null ->
-                "Confirmation required before executing ${sensitiveConfirmation.action}."
-            !_uiState.value.pcPaired && ("pc" in lower || "computer" in lower || "chrome" in lower || "windows" in lower) ->
-                "Windows companion is not paired yet. Connect via Devices > Phone-to-PC Link first."
-            else ->
-                "Queued intent locally (AI & hardware execution bridge activates in upcoming milestones)."
+            plan.needsClarification -> plan.clarificationQuestion ?: plan.reply
+            sensitiveConfirmation != null -> plan.reply
+            needsPcPair ->
+                "${plan.reply} Windows companion is not paired yet — connect via Devices > Phone-to-PC Link to execute PC steps."
+            else -> plan.reply
+        }
+
+        val badge = when {
+            plan.needsClarification -> "CLARIFY"
+            sensitiveConfirmation != null -> "CONFIRM"
+            needsPcPair -> "PAIR PC"
+            plan.steps.isNotEmpty() -> "PLANNED"
+            else -> "OFFLINE"
         }
 
         val assistantEntry = ChatEntry(
@@ -137,7 +151,7 @@ class JarvisMainViewModel : ViewModel() {
             isUser = false,
             text = replyText,
             timestampLabel = "Now",
-            statusBadge = if (sensitiveConfirmation != null) "CONFIRM" else "QUEUED",
+            statusBadge = badge,
         )
 
         _uiState.update { state ->

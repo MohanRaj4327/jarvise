@@ -4,6 +4,9 @@ import uvicorn
 from fastapi import FastAPI
 
 from jarvis.actions.dispatcher import ActionDispatcher
+from jarvis.ai.conversation_store import ConversationStore
+from jarvis.ai.orchestrator import AssistantOrchestrator
+from jarvis.ai.planner import GeminiPlanner, GenAIClientProtocol
 from jarvis.api.v1 import create_v1_router
 from jarvis.core.config import Settings, get_settings
 from jarvis.core.logging_config import configure_logging
@@ -13,7 +16,11 @@ from jarvis.security.hmac_auth import NonceCache
 from jarvis.security.pairing import PairingManager
 
 
-def create_app(settings: Settings | None = None, use_dpapi: bool = True) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    use_dpapi: bool = True,
+    genai_client: GenAIClientProtocol | None = None,
+) -> FastAPI:
     """Build and configure the FastAPI instance with wired state dependencies."""
     cfg = settings or get_settings()
     logger = configure_logging()
@@ -26,6 +33,18 @@ def create_app(settings: Settings | None = None, use_dpapi: bool = True) -> Fast
         max_clock_skew_seconds=cfg.max_clock_skew_seconds,
     )
     dispatcher = ActionDispatcher()
+    conversation_store = ConversationStore(data_dir=cfg.data_dir)
+    planner = GeminiPlanner(
+        api_key=cfg.gemini_api_key,
+        model=cfg.gemini_model,
+        client=genai_client,
+        logger=logger,
+    )
+    orchestrator = AssistantOrchestrator(
+        planner=planner,
+        conversation_store=conversation_store,
+        dispatcher=dispatcher,
+    )
 
     app = FastAPI(
         title=cfg.app_name,
@@ -40,6 +59,9 @@ def create_app(settings: Settings | None = None, use_dpapi: bool = True) -> Fast
     app.state.pairing_manager = pairing_manager
     app.state.authenticator = authenticator
     app.state.dispatcher = dispatcher
+    app.state.conversation_store = conversation_store
+    app.state.planner = planner
+    app.state.orchestrator = orchestrator
 
     app.include_router(create_v1_router())
     return app

@@ -5,8 +5,8 @@
 | Phase 1 | Repository and architecture foundation | Completed |
 | Phase 2 | Android application UI and navigation | Completed |
 | Phase 3 | Windows companion application | Completed |
-| Phase 4 | Gemini AI brain and conversation management | In Progress |
-| Phase 5 | Speech recognition, wake word and TTS | Pending |
+| Phase 4 | Gemini AI brain and conversation management | Completed |
+| Phase 5 | Speech recognition, wake word and TTS | In Progress |
 | Phase 6 | Android phone-control features | Pending |
 | Phase 7 | Windows PC-control features | Pending |
 | Phase 8 | Secure Android-to-Windows connection | Pending |

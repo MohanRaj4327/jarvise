@@ -77,6 +77,38 @@
         "confirmed_step_ids": { "type": "array", "items": { "type": "string" } }
       }
     },
+    "PlannedStep": {
+      "type": "object",
+      "required": ["step_id", "target_device", "action", "parameters", "requires_confirmation", "status"],
+      "properties": {
+        "step_id": { "type": "string" },
+        "target_device": { "type": "string", "enum": ["android", "windows"] },
+        "action": { "type": "string" },
+        "parameters": { "type": "object" },
+        "requires_confirmation": { "type": "boolean" },
+        "reason": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["planned", "pending_client", "success", "failed", "clarification_required", "confirmation_required", "blocked", "unsupported"]
+        },
+        "result": { "type": ["object", "null"] }
+      }
+    },
+    "AssistantQueryResponse": {
+      "type": "object",
+      "required": ["conversation_id", "reply", "intent", "brain_mode", "needs_clarification", "steps", "pending_confirmations", "pending_client_steps"],
+      "properties": {
+        "conversation_id": { "type": "string" },
+        "reply": { "type": "string" },
+        "intent": { "type": "string" },
+        "brain_mode": { "type": "string", "enum": ["gemini", "offline_fallback"] },
+        "needs_clarification": { "type": "boolean" },
+        "clarification_question": { "type": ["string", "null"] },
+        "steps": { "type": "array" },
+        "pending_confirmations": { "type": "array" },
+        "pending_client_steps": { "type": "array" }
+      }
+    },
     "PairingInitResponse": {
       "type": "object",
       "required": ["pairing_id", "challenge", "expires_at", "pin_required"],

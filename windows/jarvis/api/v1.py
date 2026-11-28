@@ -5,9 +5,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from jarvis.actions.registry import SUPPORTED_WINDOWS_ACTIONS
 from jarvis.actions.system_info import collect_system_info
 from jarvis.core.contracts import (
+    AssistantQueryRequest,
+    AssistantQueryResponse,
     AuditEntry,
     CommandRequest,
     CommandResult,
+    ConversationHistoryResponse,
     HealthResponse,
     PairedDeviceSummary,
     PairingCompleteRequest,
@@ -126,6 +129,42 @@ def create_v1_router() -> APIRouter:
         if not store.revoke(device_id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found")
         return {"revoked": True, "device_id": device_id}
+
+    @router.post("/assistant/query", response_model=AssistantQueryResponse)
+    def query_assistant(
+        payload: AssistantQueryRequest,
+        request: Request,
+        device: PairedDevice = Depends(require_auth),
+    ) -> AssistantQueryResponse:
+        orchestrator = request.app.state.orchestrator
+        return orchestrator.handle_query(payload, device_id=device.device_id)
+
+    @router.get("/conversations/{conversation_id}", response_model=ConversationHistoryResponse)
+    def get_conversation(
+        conversation_id: str,
+        request: Request,
+        _: PairedDevice = Depends(require_auth),
+    ) -> ConversationHistoryResponse:
+        store = request.app.state.conversation_store
+        rec = store.get(conversation_id)
+        if rec is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+        return ConversationHistoryResponse(
+            conversation_id=rec.conversation_id,
+            turns=rec.turns,
+            pending_confirmations=rec.pending_confirmations,
+        )
+
+    @router.delete("/conversations/{conversation_id}")
+    def delete_conversation(
+        conversation_id: str,
+        request: Request,
+        _: PairedDevice = Depends(require_auth),
+    ) -> dict[str, object]:
+        store = request.app.state.conversation_store
+        if not store.delete(conversation_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+        return {"deleted": True, "conversation_id": conversation_id}
 
     @router.get("/system/info")
     def get_system_info(_: PairedDevice = Depends(require_auth)) -> dict[str, object]:

@@ -88,3 +88,70 @@ class AuditEntry(BaseModel):
     action: str
     status: ExecutionStatus
     summary: str
+
+
+class StepExecutionState(str, Enum):
+    PLANNED = "planned"
+    PENDING_CLIENT = "pending_client"
+    SUCCESS = "success"
+    FAILED = "failed"
+    CLARIFICATION_REQUIRED = "clarification_required"
+    CONFIRMATION_REQUIRED = "confirmation_required"
+    BLOCKED = "blocked"
+    UNSUPPORTED = "unsupported"
+
+
+class BrainMode(str, Enum):
+    GEMINI = "gemini"
+    OFFLINE_FALLBACK = "offline_fallback"
+
+
+class AssistantQueryRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    conversation_id: str | None = None
+    source_device: TargetDevice = TargetDevice.ANDROID
+    confirmed_step_ids: list[str] = Field(default_factory=list)
+
+
+class PlannedStep(BaseModel):
+    step_id: str
+    target_device: TargetDevice
+    action: str
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    requires_confirmation: bool = False
+    reason: str = ""
+    status: StepExecutionState = StepExecutionState.PLANNED
+    result: CommandResult | None = None
+
+
+class PendingConfirmationItem(BaseModel):
+    step_id: str
+    target_device: TargetDevice
+    action: str
+    title: str
+    description: str
+
+
+class AssistantQueryResponse(BaseModel):
+    conversation_id: str
+    reply: str
+    intent: str
+    brain_mode: BrainMode
+    needs_clarification: bool = False
+    clarification_question: str | None = None
+    steps: list[PlannedStep] = Field(default_factory=list)
+    pending_confirmations: list[PendingConfirmationItem] = Field(default_factory=list)
+    pending_client_steps: list[CommandRequest] = Field(default_factory=list)
+
+
+class ConversationTurn(BaseModel):
+    role: str
+    text: str
+    timestamp: int
+    intent: str | None = None
+
+
+class ConversationHistoryResponse(BaseModel):
+    conversation_id: str
+    turns: list[ConversationTurn] = Field(default_factory=list)
+    pending_confirmations: list[PendingConfirmationItem] = Field(default_factory=list)
