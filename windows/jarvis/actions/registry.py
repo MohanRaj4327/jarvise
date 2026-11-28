@@ -35,4 +35,8 @@ SUPPORTED_ANDROID_ACTIONS: tuple[ActionSpec, ...] = (
     ActionSpec("get_app_usage", "Read recent Android app usage statistics"),
     ActionSpec("set_study_mode", "Enable or disable Study Mode restrictions"),
     ActionSpec("schedule_routine", "Schedule or toggle an automation routine"),
+    ActionSpec("set_dnd", "Enable or disable phone Do Not Disturb mode"),
+    ActionSpec("set_timer", "Start a countdown timer on Android"),
+    ActionSpec("open_calendar", "Open calendar app or create/view events"),
+    ActionSpec("get_schedule", "Read upcoming events from Android calendar"),
 )

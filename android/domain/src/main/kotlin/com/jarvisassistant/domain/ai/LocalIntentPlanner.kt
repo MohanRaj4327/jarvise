@@ -25,7 +25,7 @@ class LocalIntentPlanner {
         RegexOption.IGNORE_CASE,
     )
 
-    private val clauseSplitter = Regex("""\s+(?:and then|then|and)\s+""", RegexOption.IGNORE_CASE)
+    private val clauseSplitter = Regex("""(?:\s+(?:and then|then|and)\s+|,\s*(?:and\s+)?|\.\s+)""", RegexOption.IGNORE_CASE)
     private val wakePrefixRegex = Regex("""^\s*jarvis[,:\s]+""", RegexOption.IGNORE_CASE)
 
     fun plan(
@@ -131,6 +131,55 @@ class LocalIntentPlanner {
                         action = "lock_workstation",
                         requiresConfirmation = true,
                         reason = "Lock the Windows workstation. You will need Windows credentials to unlock.",
+                    )
+                )
+            }
+            "do not disturb" in lower || Regex("""\bdnd\b""").containsMatchIn(lower) -> {
+                val enabled = if ("off" in lower || "disable" in lower) "off" else "on"
+                ClauseResult.Step(
+                    PlannedStep(
+                        stepId = stepId,
+                        targetDevice = TargetDevice.ANDROID,
+                        action = "set_dnd",
+                        parameters = mapOf("enabled" to enabled),
+                        reason = "Turn Do Not Disturb $enabled.",
+                    )
+                )
+            }
+            "timer" in lower -> {
+                val mins = Regex("""(\d{1,3})\s*(?:-|\s)?min""").find(lower)?.groupValues?.getOrNull(1)
+                if (mins == null) {
+                    ClauseResult.Clarify("set_timer", "How many minutes should I set the timer for?")
+                } else {
+                    ClauseResult.Step(
+                        PlannedStep(
+                            stepId = stepId,
+                            targetDevice = TargetDevice.ANDROID,
+                            action = "set_timer",
+                            parameters = mapOf("duration_minutes" to mins, "label" to "JARVIS Timer"),
+                            reason = "Set a $mins-minute timer.",
+                        )
+                    )
+                }
+            }
+            "calendar" in lower && ("open" in lower || "show" in lower || "launch" in lower) -> {
+                ClauseResult.Step(
+                    PlannedStep(
+                        stepId = stepId,
+                        targetDevice = TargetDevice.ANDROID,
+                        action = "open_calendar",
+                        reason = "Open Android Calendar.",
+                    )
+                )
+            }
+            "schedule" in lower || "agenda" in lower -> {
+                ClauseResult.Step(
+                    PlannedStep(
+                        stepId = stepId,
+                        targetDevice = TargetDevice.ANDROID,
+                        action = "get_schedule",
+                        parameters = mapOf("day" to "today"),
+                        reason = "Read today's calendar schedule.",
                     )
                 )
             }

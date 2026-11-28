@@ -120,6 +120,7 @@ class PlannedStep(BaseModel):
     parameters: dict[str, Any] = Field(default_factory=dict)
     requires_confirmation: bool = False
     reason: str = ""
+    depends_on: list[str] = Field(default_factory=list)
     status: StepExecutionState = StepExecutionState.PLANNED
     result: CommandResult | None = None
 
@@ -139,6 +140,7 @@ class AssistantQueryResponse(BaseModel):
     brain_mode: BrainMode
     needs_clarification: bool = False
     clarification_question: str | None = None
+    diagnostic_detail: str | None = None
     steps: list[PlannedStep] = Field(default_factory=list)
     pending_confirmations: list[PendingConfirmationItem] = Field(default_factory=list)
     pending_client_steps: list[CommandRequest] = Field(default_factory=list)

@@ -26,6 +26,7 @@ data class PlannedStep(
     val parameters: Map<String, String> = emptyMap(),
     val requiresConfirmation: Boolean = false,
     val reason: String = "",
+    val dependsOn: List<String> = emptyList(),
     val status: StepExecutionState = StepExecutionState.PLANNED,
 )
 
@@ -51,6 +52,7 @@ data class AssistantQueryResponse(
     val brainMode: BrainMode = BrainMode.OFFLINE_FALLBACK,
     val needsClarification: Boolean = false,
     val clarificationQuestion: String? = null,
+    val diagnosticDetail: String? = null,
     val steps: List<PlannedStep> = emptyList(),
     val pendingConfirmations: List<PendingConfirmationItem> = emptyList(),
     val pendingClientSteps: List<CommandRequest> = emptyList(),

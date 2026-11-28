@@ -326,6 +326,12 @@ class OkHttpCompanionClient(
                 val params = buildMap {
                     paramsObj?.keys()?.forEach { k -> put(k, paramsObj.opt(k)?.toString().orEmpty()) }
                 }
+                val depsArr = s.optJSONArray("depends_on")
+                val deps = buildList {
+                    if (depsArr != null) {
+                        for (j in 0 until depsArr.length()) add(depsArr.getString(j))
+                    }
+                }
                 add(
                     PlannedStep(
                         stepId = s.getString("step_id"),
@@ -334,6 +340,7 @@ class OkHttpCompanionClient(
                         parameters = params,
                         requiresConfirmation = s.optBoolean("requires_confirmation", false),
                         reason = s.optString("reason", ""),
+                        dependsOn = deps,
                         status = state,
                     )
                 )
@@ -368,6 +375,7 @@ class OkHttpCompanionClient(
             brainMode = brainMode,
             needsClarification = obj.optBoolean("needs_clarification", false),
             clarificationQuestion = if (obj.isNull("clarification_question")) null else obj.optString("clarification_question"),
+            diagnosticDetail = if (obj.isNull("diagnostic_detail")) null else obj.optString("diagnostic_detail"),
             steps = steps,
             pendingConfirmations = confirmations,
             pendingClientSteps = clientSteps,

@@ -180,7 +180,18 @@ def create_v1_router() -> APIRouter:
         request: Request,
         _: PairedDevice = Depends(require_auth),
     ) -> MemoryEntry:
-        return request.app.state.memory_store.set(key, payload.value)
+        try:
+            return request.app.state.memory_store.set(key, payload.value)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @router.delete("/memory")
+    def clear_all_memories(
+        request: Request,
+        _: PairedDevice = Depends(require_auth),
+    ) -> dict[str, object]:
+        count = request.app.state.memory_store.clear_all()
+        return {"cleared": True, "count": count}
 
     @router.delete("/memory/{key}")
     def delete_memory(

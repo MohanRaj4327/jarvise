@@ -163,9 +163,15 @@ class WindowsAllowlistPolicy:
             "pictures": Path.home() / "Pictures",
             "music": Path.home() / "Music",
             "videos": Path.home() / "Videos",
-            "jarvis_data": self._data_dir,
+            "jarvis_data": self._data_dir / "workspace",
         }
-        candidate = shortcuts.get(text.lower(), Path(text).expanduser())
+        normalized = text.replace("\\", "/")
+        head, _, tail = normalized.partition("/")
+        if head.lower() in shortcuts:
+            base = shortcuts[head.lower()]
+            candidate = base / tail if tail else base
+        else:
+            candidate = Path(text).expanduser()
         resolved = candidate.resolve()
         if any(resolved == root or resolved.is_relative_to(root) for root in self._approved_roots):
             return resolved

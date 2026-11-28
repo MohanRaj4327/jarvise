@@ -6,11 +6,14 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+_WINDOWS_ROOT = Path(__file__).resolve().parents[2]
+
+
 class Settings(BaseSettings):
-    """Runtime settings loaded from environment variables or local .env file."""
+    """Runtime settings loaded from environment variables or local windows/.env file."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(_WINDOWS_ROOT / ".env", ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -29,7 +32,10 @@ class Settings(BaseSettings):
     piper_executable: str = Field(default="", alias="JARVIS_PIPER_BIN")
     piper_model_path: str = Field(default="", alias="JARVIS_PIPER_MODEL")
 
-    data_dir: Path = Field(default=Path(".jarvis_data"), alias="JARVIS_DATA_DIR")
+    tls_cert_path: str = Field(default="", alias="JARVIS_TLS_CERT")
+    tls_key_path: str = Field(default="", alias="JARVIS_TLS_KEY")
+
+    data_dir: Path = Field(default=_WINDOWS_ROOT / ".jarvis_data", alias="JARVIS_DATA_DIR")
     max_clock_skew_seconds: int = 60
     nonce_ttl_seconds: int = 300
 
