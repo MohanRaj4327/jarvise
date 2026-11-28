@@ -15,8 +15,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 
 /**
- * Foreground microphone service for explicit user-enabled "Jarvis" wake-word listening.
- * Stops cleanly if RECORD_AUDIO permission is missing rather than bypassing OS restrictions.
+ * Foreground microphone service managing Vosk wake-word detection with clean mic pause/resume
+ * so one-shot command dictation never collides on AudioRecord.
  */
 class JarvisWakeWordForegroundService : Service() {
 
@@ -25,9 +25,23 @@ class JarvisWakeWordForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_PAUSE -> {
+                wakeEngine?.pause()
+                return START_STICKY
+            }
+            ACTION_RESUME -> {
+                if (wakeEngine == null) {
+                    startWakeEngine()
+                } else {
+                    wakeEngine?.resume()
+                }
+                return START_STICKY
+            }
         }
 
         val hasMic = ContextCompat.checkSelfPermission(
@@ -35,7 +49,7 @@ class JarvisWakeWordForegroundService : Service() {
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasMic) {
-            sendBroadcast(Intent(ACTION_STATUS_BROADCAST).setPackage(packageName).putExtra(EXTRA_STATUS, "Microphone permission required for wake word."))
+            broadcastStatus(available = false, msg = "Microphone permission required for wake word.")
             stopSelf()
             return START_NOT_STICKY
         }
@@ -48,28 +62,38 @@ class JarvisWakeWordForegroundService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
 
+        startWakeEngine()
+        return START_STICKY
+    }
+
+    private fun startWakeEngine() {
         wakeEngine?.release()
         wakeEngine = VoskWakeWordEngine(
             context = this,
             wakePhrase = "jarvis",
             onWakeDetected = { trailing ->
+                // Pause Vosk immediately before notifying UI so SpeechRecognizer can acquire mic cleanly.
+                wakeEngine?.pause()
                 val detectedIntent = Intent(ACTION_WAKE_DETECTED)
                     .setPackage(packageName)
                     .putExtra(EXTRA_TRAILING_COMMAND, trailing)
                 sendBroadcast(detectedIntent)
             },
             onStatusMessage = { availability, msg ->
-                val statusIntent = Intent(ACTION_STATUS_BROADCAST)
-                    .setPackage(packageName)
-                    .putExtra(EXTRA_STATUS, msg)
-                sendBroadcast(statusIntent)
+                broadcastStatus(availability == VoskAvailability.READY, msg)
                 if (availability != VoskAvailability.READY) {
                     stopSelf()
                 }
             },
         ).also { it.start() }
+    }
 
-        return START_STICKY
+    private fun broadcastStatus(available: Boolean, msg: String) {
+        val statusIntent = Intent(ACTION_STATUS_BROADCAST)
+            .setPackage(packageName)
+            .putExtra(EXTRA_AVAILABLE, available)
+            .putExtra(EXTRA_STATUS, msg)
+        sendBroadcast(statusIntent)
     }
 
     override fun onDestroy() {
@@ -103,10 +127,13 @@ class JarvisWakeWordForegroundService : Service() {
         const val CHANNEL_ID = "jarvis_wake_word"
         const val NOTIFICATION_ID = 2001
         const val ACTION_START = "com.jarvisassistant.action.WAKE_START"
+        const val ACTION_PAUSE = "com.jarvisassistant.action.WAKE_PAUSE"
+        const val ACTION_RESUME = "com.jarvisassistant.action.WAKE_RESUME"
         const val ACTION_STOP = "com.jarvisassistant.action.WAKE_STOP"
         const val ACTION_WAKE_DETECTED = "com.jarvisassistant.action.WAKE_DETECTED"
         const val ACTION_STATUS_BROADCAST = "com.jarvisassistant.action.WAKE_STATUS"
         const val EXTRA_TRAILING_COMMAND = "extra_trailing_command"
         const val EXTRA_STATUS = "extra_status"
+        const val EXTRA_AVAILABLE = "extra_available"
     }
 }

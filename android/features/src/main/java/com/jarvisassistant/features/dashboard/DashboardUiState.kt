@@ -1,5 +1,7 @@
 package com.jarvisassistant.features.dashboard
 
+import com.jarvisassistant.domain.voice.VoiceState
+
 enum class AssistantMode {
     IDLE,
     LISTENING,
@@ -53,6 +55,7 @@ data class JarvisUiState(
     val currentDestination: String = "dashboard",
     val assistantName: String = "J.A.R.V.I.S. 2.0",
     val assistantMode: AssistantMode = AssistantMode.IDLE,
+    val voiceState: VoiceState = VoiceState.IDLE,
     val statusHeadline: String = "Systems Nominal",
     val wakeWordEnabled: Boolean = false,
     val wakeWordPhrase: String = "Jarvis",

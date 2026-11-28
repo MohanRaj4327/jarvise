@@ -12,6 +12,9 @@ import com.jarvisassistant.domain.companion.CompanionCredentials
 import com.jarvisassistant.domain.model.CommandRequest
 import com.jarvisassistant.domain.model.ExecutionStatus
 import com.jarvisassistant.domain.model.TargetDevice
+import com.jarvisassistant.domain.voice.VoiceEffect
+import com.jarvisassistant.domain.voice.VoiceSessionStateMachine
+import com.jarvisassistant.domain.voice.VoiceState
 import com.jarvisassistant.features.dashboard.AssistantMode
 import com.jarvisassistant.features.dashboard.ChatEntry
 import com.jarvisassistant.features.dashboard.ConnectionTransport
@@ -32,9 +35,12 @@ interface VoiceBridge {
     fun startDictation()
     fun stopDictation()
     fun startWakeWordService()
+    fun pauseWakeWordMic()
+    fun resumeWakeWordMic()
     fun stopWakeWordService()
-    fun speak(text: String, backend: TtsBackend)
-    fun playRemoteAudio(wavBytes: ByteArray): Boolean = false
+    fun stopSpeech()
+    fun speak(text: String, backend: TtsBackend, onFinished: (Boolean) -> Unit = {})
+    fun playRemoteAudio(wavBytes: ByteArray, onFinished: (Boolean) -> Unit = {}): Boolean = false
 }
 
 interface CredentialStorageBridge {
@@ -55,6 +61,7 @@ class JarvisMainViewModel(
     private val localPlanner: LocalIntentPlanner = LocalIntentPlanner(),
 ) : ViewModel() {
 
+    private val voiceStateMachine = VoiceSessionStateMachine()
     private var voiceBridge: VoiceBridge? = null
     private var androidExecutor: AndroidCommandExecutor? = null
     private var companionClient: CompanionClient? = null
@@ -295,35 +302,66 @@ class JarvisMainViewModel(
         }
     }
 
+    private fun applyVoiceState(newState: VoiceState, effects: List<VoiceEffect>, headlineOverride: String? = null) {
+        val mode = when (newState) {
+            VoiceState.IDLE, VoiceState.WAKE_WORD_LISTENING -> AssistantMode.IDLE
+            VoiceState.ACTIVATING, VoiceState.SPEAKING -> AssistantMode.SPEAKING
+            VoiceState.COMMAND_LISTENING -> AssistantMode.LISTENING
+            VoiceState.PROCESSING, VoiceState.EXECUTING, VoiceState.RESUMING_LISTENING -> AssistantMode.THINKING
+            VoiceState.ERROR -> AssistantMode.ERROR
+        }
+        val defaultHeadline = when (newState) {
+            VoiceState.IDLE -> "Systems Nominal"
+            VoiceState.WAKE_WORD_LISTENING -> "Wake-word '${_uiState.value.wakeWordPhrase}' listening"
+            VoiceState.ACTIVATING -> "Activating voice session..."
+            VoiceState.COMMAND_LISTENING -> "Listening for command..."
+            VoiceState.PROCESSING -> "Thinking..."
+            VoiceState.EXECUTING -> "Executing actions..."
+            VoiceState.SPEAKING -> "Speaking response..."
+            VoiceState.RESUMING_LISTENING -> "Resuming wake listening..."
+            VoiceState.ERROR -> "Voice subsystem error"
+        }
+        _uiState.update {
+            it.copy(
+                voiceState = newState,
+                assistantMode = mode,
+                statusHeadline = headlineOverride ?: defaultHeadline,
+            )
+        }
+        val bridge = voiceBridge ?: return
+        for (effect in effects) {
+            when (effect) {
+                VoiceEffect.START_WAKE_WORD_SERVICE -> bridge.startWakeWordService()
+                VoiceEffect.RESUME_WAKE_WORD_MIC -> bridge.resumeWakeWordMic()
+                VoiceEffect.PAUSE_WAKE_WORD_MIC -> bridge.pauseWakeWordMic()
+                VoiceEffect.STOP_WAKE_WORD_SERVICE -> bridge.stopWakeWordService()
+                VoiceEffect.START_COMMAND_DICTATION -> bridge.startDictation()
+                VoiceEffect.STOP_COMMAND_DICTATION -> bridge.stopDictation()
+                VoiceEffect.STOP_SPEECH -> bridge.stopSpeech()
+                VoiceEffect.SPEAK_ACTIVATION_PROMPT -> {
+                    bridge.speak("Yes, I'm listening.", _uiState.value.selectedTtsBackend) { _ ->
+                        val (nextState, nextEffects) = voiceStateMachine.onActivationPromptFinished()
+                        applyVoiceState(nextState, nextEffects)
+                    }
+                }
+                VoiceEffect.NONE -> Unit
+            }
+        }
+    }
+
     fun toggleVoiceListening() {
         val bridge = voiceBridge
-        if (bridge != null && _uiState.value.assistantMode != AssistantMode.LISTENING && !bridge.hasMicrophonePermission()) {
+        if (bridge != null &&
+            voiceStateMachine.state != VoiceState.COMMAND_LISTENING &&
+            !bridge.hasMicrophonePermission()
+        ) {
             pendingVoiceAfterPermission = true
             bridge.requestMicrophonePermission()
             _uiState.update { it.copy(statusHeadline = "Microphone permission required for voice input") }
             return
         }
-
-        var startedListening = false
-        _uiState.update { state ->
-            val nextMode = if (state.assistantMode == AssistantMode.LISTENING) {
-                AssistantMode.IDLE
-            } else {
-                startedListening = true
-                AssistantMode.LISTENING
-            }
-            val headline = if (nextMode == AssistantMode.LISTENING) {
-                "Listening for command..."
-            } else {
-                "Systems Nominal"
-            }
-            state.copy(assistantMode = nextMode, statusHeadline = headline)
-        }
-        if (startedListening) {
-            bridge?.startDictation()
-        } else {
-            bridge?.stopDictation()
-        }
+        val (nextState, effects) = voiceStateMachine.onManualMicTapped()
+        applyVoiceState(nextState, effects)
     }
 
     fun toggleWakeWord(enabled: Boolean) {
@@ -335,16 +373,32 @@ class JarvisMainViewModel(
             return
         }
 
-        _uiState.update {
-            it.copy(
-                wakeWordEnabled = enabled,
-                statusHeadline = if (enabled) "Wake-word '${it.wakeWordPhrase}' armed" else "Wake-word disarmed",
-            )
-        }
-        if (enabled) {
-            bridge?.startWakeWordService()
+        _uiState.update { it.copy(wakeWordEnabled = enabled) }
+        val (nextState, effects) = if (enabled) {
+            voiceStateMachine.armWakeWord()
         } else {
-            bridge?.stopWakeWordService()
+            voiceStateMachine.disarmWakeWord()
+        }
+        applyVoiceState(
+            nextState,
+            effects,
+            headlineOverride = if (enabled) "Arming wake-word '${_uiState.value.wakeWordPhrase}'..." else "Wake-word disarmed",
+        )
+    }
+
+    fun cancelVoiceSession() {
+        val (nextState, effects) = voiceStateMachine.cancelAll()
+        applyVoiceState(nextState, effects)
+    }
+
+    fun onWakeWordServiceStatus(available: Boolean, message: String) {
+        voiceStateMachine.setVoskAvailability(available)
+        if (!available && _uiState.value.wakeWordEnabled) {
+            val (nextState, effects) = voiceStateMachine.disarmWakeWord()
+            _uiState.update { it.copy(wakeWordEnabled = false) }
+            applyVoiceState(nextState, effects, headlineOverride = message)
+        } else if (available) {
+            _uiState.update { it.copy(statusHeadline = message) }
         }
     }
 
@@ -353,35 +407,30 @@ class JarvisMainViewModel(
             _uiState.update { it.copy(draftInput = transcript, statusHeadline = "Hearing: \"$transcript\"") }
             return
         }
-        _uiState.update { it.copy(assistantMode = AssistantMode.THINKING, statusHeadline = "Processing command...") }
+        val (procState, procEffects) = voiceStateMachine.onTranscriptReceived()
+        applyVoiceState(procState, procEffects, headlineOverride = "Processing command...")
         submitQuery(transcript, speakReply = true)
     }
 
     fun onWakeWordDetected(trailingCommand: String?) {
-        if (!trailingCommand.isNullOrBlank()) {
-            submitQuery(trailingCommand, speakReply = true)
-        } else {
-            _uiState.update {
-                it.copy(assistantMode = AssistantMode.LISTENING, statusHeadline = "Wake word detected — listening...")
-            }
-            voiceBridge?.startDictation()
+        val cleanTrailing = trailingCommand?.trim()?.takeIf { it.isNotEmpty() }
+        val (nextState, effects) = voiceStateMachine.onWakeWordDetected(hasTrailingCommand = cleanTrailing != null)
+        applyVoiceState(nextState, effects)
+        if (cleanTrailing != null) {
+            submitQuery(cleanTrailing, speakReply = true)
         }
     }
 
-    fun onVoiceError(message: String) {
-        _uiState.update {
-            it.copy(
-                assistantMode = AssistantMode.ERROR,
-                statusHeadline = message,
-            )
-        }
+    fun onVoiceError(message: String, isTimeout: Boolean = false) {
+        val (nextState, effects) = voiceStateMachine.onDictationTimeoutOrError(isTimeout = isTimeout)
+        applyVoiceState(nextState, effects, headlineOverride = message)
     }
 
     fun onSpeakingChanged(speaking: Boolean) {
         _uiState.update { state ->
             state.copy(
-                assistantMode = if (speaking) AssistantMode.SPEAKING else AssistantMode.IDLE,
-                statusHeadline = if (speaking) "Speaking response..." else "Systems Nominal",
+                assistantMode = if (speaking) AssistantMode.SPEAKING else state.assistantMode,
+                statusHeadline = if (speaking) "Speaking response..." else state.statusHeadline,
             )
         }
     }
@@ -608,6 +657,9 @@ class JarvisMainViewModel(
         }
         if (speakReply) {
             speakWithSelectedBackend(combinedText, client, creds)
+        } else {
+            val (nextState, effects) = voiceStateMachine.onSpeakingFinished()
+            applyVoiceState(nextState, effects)
         }
     }
 
@@ -690,7 +742,10 @@ class JarvisMainViewModel(
                     )
                 }
                 if (speakReply) {
-                    voiceBridge?.speak(finalMessage, _uiState.value.selectedTtsBackend)
+                    speakLocalAndResume(finalMessage)
+                } else {
+                    val (nextState, effects) = voiceStateMachine.onSpeakingFinished()
+                    applyVoiceState(nextState, effects)
                 }
             }
             return
@@ -729,7 +784,25 @@ class JarvisMainViewModel(
             )
         }
         if (speakReply) {
-            voiceBridge?.speak(replyText, _uiState.value.selectedTtsBackend)
+            speakLocalAndResume(replyText)
+        } else {
+            val (nextState, effects) = voiceStateMachine.onSpeakingFinished()
+            applyVoiceState(nextState, effects)
+        }
+    }
+
+    private fun speakLocalAndResume(text: String) {
+        val bridge = voiceBridge
+        if (bridge == null) {
+            val (nextState, effects) = voiceStateMachine.onSpeakingFinished()
+            applyVoiceState(nextState, effects)
+            return
+        }
+        val (speakState, speakEffects) = voiceStateMachine.onSpeakingStarted()
+        applyVoiceState(speakState, speakEffects)
+        bridge.speak(text, _uiState.value.selectedTtsBackend) { _ ->
+            val (nextState, effects) = voiceStateMachine.onSpeakingFinished()
+            applyVoiceState(nextState, effects)
         }
     }
 
@@ -739,15 +812,30 @@ class JarvisMainViewModel(
         creds: CompanionCredentials,
     ) {
         val backend = _uiState.value.selectedTtsBackend
+        val bridge = voiceBridge
+        if (bridge == null) {
+            val (nextState, effects) = voiceStateMachine.onSpeakingFinished()
+            applyVoiceState(nextState, effects)
+            return
+        }
+        val (speakState, speakEffects) = voiceStateMachine.onSpeakingStarted()
+        applyVoiceState(speakState, speakEffects)
         if (backend != TtsBackend.ANDROID_TTS) {
             val backendChoice = if (backend == TtsBackend.GEMINI_ONLINE) "gemini_online" else "piper_offline"
             val remoteAudio = client.synthesizeTts(creds, text, backendChoice).getOrNull()
             val bytes = remoteAudio?.audioBytes
-            if (remoteAudio?.success == true && bytes != null && voiceBridge?.playRemoteAudio(bytes) == true) {
-                return
+            if (remoteAudio?.success == true && bytes != null) {
+                val played = bridge.playRemoteAudio(bytes) { _ ->
+                    val (nextState, effects) = voiceStateMachine.onSpeakingFinished()
+                    applyVoiceState(nextState, effects)
+                }
+                if (played) return
             }
         }
-        voiceBridge?.speak(text, backend)
+        bridge.speak(text, backend) { _ ->
+            val (nextState, effects) = voiceStateMachine.onSpeakingFinished()
+            applyVoiceState(nextState, effects)
+        }
     }
 
     fun triggerCrossDeviceRoutine(routineId: String, confirmed: Boolean = false) {

@@ -17,6 +17,7 @@ import com.jarvisassistant.domain.model.CommandRequest
 import com.jarvisassistant.domain.model.CommandResult
 import com.jarvisassistant.domain.model.ExecutionStatus
 import com.jarvisassistant.domain.model.TargetDevice
+import com.jarvisassistant.domain.voice.VoiceState
 import com.jarvisassistant.features.dashboard.AssistantMode
 import com.jarvisassistant.features.dashboard.ConnectionTransport
 import com.jarvisassistant.features.dashboard.TtsBackend
@@ -101,10 +102,13 @@ class JarvisMainViewModelTest {
     }
 
     @Test
-    fun `voice bridge enforces mic permission and speaks final transcripts`() {
+    fun `voice bridge enforces mic permission, avoids mic collision, and resumes wake word after tts`() {
         var micGranted = false
         var permissionRequested = false
         var dictationStarted = false
+        var wakePaused = false
+        var wakeResumedCount = 0
+        var lastSpeakCallback: ((Boolean) -> Unit)? = null
         var spokenText: String? = null
 
         val vm = JarvisMainViewModel()
@@ -114,9 +118,15 @@ class JarvisMainViewModelTest {
                 override fun requestMicrophonePermission() { permissionRequested = true }
                 override fun startDictation() { dictationStarted = true }
                 override fun stopDictation() { dictationStarted = false }
-                override fun startWakeWordService() {}
+                override fun startWakeWordService() { wakePaused = false }
+                override fun pauseWakeWordMic() { wakePaused = true }
+                override fun resumeWakeWordMic() { wakePaused = false; wakeResumedCount++ }
                 override fun stopWakeWordService() {}
-                override fun speak(text: String, backend: TtsBackend) { spokenText = text }
+                override fun stopSpeech() {}
+                override fun speak(text: String, backend: TtsBackend, onFinished: (Boolean) -> Unit) {
+                    spokenText = text
+                    lastSpeakCallback = onFinished
+                }
             }
         )
 
@@ -127,13 +137,38 @@ class JarvisMainViewModelTest {
         micGranted = true
         vm.updatePermissionStatus("Microphone", true)
         assertTrue(dictationStarted)
+        assertEquals(VoiceState.COMMAND_LISTENING, vm.uiState.value.voiceState)
 
+        // Arm wake word, then trigger "Jarvis" with no trailing command
+        vm.toggleWakeWord(true)
+        assertEquals(VoiceState.WAKE_WORD_LISTENING, vm.uiState.value.voiceState)
+
+        vm.onWakeWordDetected(null)
+        assertTrue(wakePaused)
+        assertEquals(VoiceState.ACTIVATING, vm.uiState.value.voiceState)
+        assertEquals("Yes, I'm listening.", spokenText)
+
+        // Activation prompt finishes -> opens command dictation cleanly while Vosk stays paused
+        lastSpeakCallback?.invoke(true)
+        assertTrue(dictationStarted)
+        assertTrue(wakePaused)
+        assertEquals(VoiceState.COMMAND_LISTENING, vm.uiState.value.voiceState)
+
+        // User speaks command -> reply speaks -> completes -> automatically resumes wake listening
         vm.onSpeechTranscript("Jarvis, turn on my phone flashlight", isFinal = true)
         assertNotNull(spokenText)
         assertEquals("PLANNED", vm.uiState.value.chatEntries.last().statusBadge)
+        lastSpeakCallback?.invoke(true)
+        assertEquals(VoiceState.WAKE_WORD_LISTENING, vm.uiState.value.voiceState)
+        assertFalse(wakePaused)
+        assertEquals(1, wakeResumedCount)
 
+        // Repeated non-timeout mic errors enter ERROR safely
+        vm.onVoiceError("Microphone audio capture failed.")
+        vm.onVoiceError("Microphone audio capture failed.")
         vm.onVoiceError("Microphone audio capture failed.")
         assertEquals(AssistantMode.ERROR, vm.uiState.value.assistantMode)
+        assertEquals(VoiceState.ERROR, vm.uiState.value.voiceState)
     }
 
     @Test

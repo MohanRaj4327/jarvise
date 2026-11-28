@@ -15,7 +15,7 @@ import android.speech.SpeechRecognizer
 class VoiceDictationManager(
     context: Context,
     private val onTranscript: (text: String, isFinal: Boolean) -> Unit,
-    private val onFailure: (reason: String) -> Unit,
+    private val onFailure: (reason: String, isTimeout: Boolean) -> Unit,
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -24,7 +24,7 @@ class VoiceDictationManager(
     fun startListening() {
         mainHandler.post {
             if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
-                onFailure("Speech recognition service is unavailable on this device.")
+                onFailure("Speech recognition service is unavailable on this device.", false)
                 return@post
             }
             val active = recognizer ?: SpeechRecognizer.createSpeechRecognizer(appContext).also {
@@ -60,7 +60,8 @@ class VoiceDictationManager(
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
 
         override fun onError(error: Int) {
-            onFailure(describeSpeechError(error))
+            val isTimeout = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+            onFailure(describeSpeechError(error), isTimeout)
         }
 
         override fun onResults(results: Bundle?) {
@@ -68,7 +69,7 @@ class VoiceDictationManager(
             if (!best.isNullOrBlank()) {
                 onTranscript(best, true)
             } else {
-                onFailure("No speech recognized.")
+                onFailure("No speech recognized.", true)
             }
         }
 

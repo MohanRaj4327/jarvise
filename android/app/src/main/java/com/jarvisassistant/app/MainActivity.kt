@@ -76,9 +76,10 @@ class MainActivity : ComponentActivity(), VoiceBridge {
                     mainViewModel.onWakeWordDetected(trailing)
                 }
                 JarvisWakeWordForegroundService.ACTION_STATUS_BROADCAST -> {
+                    val available = intent.getBooleanExtra(JarvisWakeWordForegroundService.EXTRA_AVAILABLE, false)
                     val status = intent.getStringExtra(JarvisWakeWordForegroundService.EXTRA_STATUS)
                     if (!status.isNullOrBlank()) {
-                        mainViewModel.onVoiceError(status)
+                        mainViewModel.onWakeWordServiceStatus(available, status)
                     }
                 }
             }
@@ -102,7 +103,7 @@ class MainActivity : ComponentActivity(), VoiceBridge {
         dictationManager = VoiceDictationManager(
             context = this,
             onTranscript = { text, isFinal -> mainViewModel.onSpeechTranscript(text, isFinal) },
-            onFailure = { reason -> mainViewModel.onVoiceError(reason) },
+            onFailure = { reason, isTimeout -> mainViewModel.onVoiceError(reason, isTimeout) },
         )
         screenshotManager = AndroidScreenshotManager(this)
         actionDispatcher = AndroidActionDispatcher(
@@ -219,6 +220,20 @@ class MainActivity : ComponentActivity(), VoiceBridge {
         ContextCompat.startForegroundService(this, intent)
     }
 
+    override fun pauseWakeWordMic() {
+        val intent = Intent(this, JarvisWakeWordForegroundService::class.java).apply {
+            action = JarvisWakeWordForegroundService.ACTION_PAUSE
+        }
+        startService(intent)
+    }
+
+    override fun resumeWakeWordMic() {
+        val intent = Intent(this, JarvisWakeWordForegroundService::class.java).apply {
+            action = JarvisWakeWordForegroundService.ACTION_RESUME
+        }
+        startService(intent)
+    }
+
     override fun stopWakeWordService() {
         val intent = Intent(this, JarvisWakeWordForegroundService::class.java).apply {
             action = JarvisWakeWordForegroundService.ACTION_STOP
@@ -226,11 +241,17 @@ class MainActivity : ComponentActivity(), VoiceBridge {
         startService(intent)
     }
 
-    override fun speak(text: String, backend: TtsBackend) {
-        ttsEngine.speak(text)
+    override fun stopSpeech() {
+        ttsEngine.stop()
+        remoteAudioPlayer.stop()
     }
 
-    override fun playRemoteAudio(wavBytes: ByteArray): Boolean = remoteAudioPlayer.playWavBytes(wavBytes)
+    override fun speak(text: String, backend: TtsBackend, onFinished: (Boolean) -> Unit) {
+        ttsEngine.speak(text, onFinished)
+    }
+
+    override fun playRemoteAudio(wavBytes: ByteArray, onFinished: (Boolean) -> Unit): Boolean =
+        remoteAudioPlayer.playWavBytes(wavBytes, onFinished)
 
     private fun syncRuntimePermissions() {
         mainViewModel.updatePermissionStatus("Microphone", hasMicrophonePermission())

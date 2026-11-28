@@ -15,8 +15,8 @@ enum class VoskAvailability {
 }
 
 /**
- * Offline Vosk wake-word engine listening for the "Jarvis" keyword.
- * Looks for an unpacked Vosk model directory at filesDir/vosk-model.
+ * Offline Vosk wake-word engine with mic pause/resume to prevent AudioRecord conflicts
+ * and bounded error recovery to avoid infinite restart loops.
  */
 class VoskWakeWordEngine(
     context: Context,
@@ -29,26 +29,25 @@ class VoskWakeWordEngine(
     private val matcher = WakeWordMatcher(wakePhrase)
     private var model: Model? = null
     private var speechService: SpeechService? = null
+    private var paused = false
+    private var consecutiveErrors = 0
 
     fun modelDirectory(): File = File(appContext.filesDir, "vosk-model")
 
     fun start(): Boolean {
+        paused = false
+        consecutiveErrors = 0
         val dir = modelDirectory()
         if (!dir.exists() || !dir.isDirectory) {
             onStatusMessage(
                 VoskAvailability.MODEL_NOT_INSTALLED,
-                "Offline Vosk model not found at ${dir.absolutePath}. Download vosk-model-small-en-us to enable always-on wake word.",
+                "Offline Vosk model not found at ${dir.absolutePath}. Push vosk-model-small-en-us to enable wake word.",
             )
             return false
         }
         return runCatching {
             val loaded = model ?: Model(dir.absolutePath).also { model = it }
-            val recognizer = Recognizer(loaded, 16000.0f)
-            speechService?.stop()
-            speechService?.shutdown()
-            speechService = SpeechService(recognizer, 16000.0f).apply {
-                startListening(this@VoskWakeWordEngine)
-            }
+            startServiceWithModel(loaded)
             onStatusMessage(VoskAvailability.READY, "Vosk wake-word engine active.")
             true
         }.getOrElse { err ->
@@ -57,7 +56,37 @@ class VoskWakeWordEngine(
         }
     }
 
+    fun pause() {
+        paused = true
+        speechService?.stop()
+        speechService?.shutdown()
+        speechService = null
+    }
+
+    fun resume(): Boolean {
+        if (!paused && speechService != null) return true
+        val loaded = model ?: return start()
+        paused = false
+        return runCatching {
+            startServiceWithModel(loaded)
+            true
+        }.getOrElse { err ->
+            onStatusMessage(VoskAvailability.ERROR, "Vosk resume failed: ${err.message}")
+            false
+        }
+    }
+
+    private fun startServiceWithModel(loaded: Model) {
+        speechService?.stop()
+        speechService?.shutdown()
+        val recognizer = Recognizer(loaded, 16000.0f)
+        speechService = SpeechService(recognizer, 16000.0f).apply {
+            startListening(this@VoskWakeWordEngine)
+        }
+    }
+
     fun stop() {
+        paused = true
         speechService?.stop()
         speechService?.shutdown()
         speechService = null
@@ -70,17 +99,21 @@ class VoskWakeWordEngine(
     }
 
     override fun onPartialResult(hypothesis: String?) {
+        if (paused) return
         val raw = hypothesis ?: return
         val detection = matcher.evaluate(raw)
         if (detection.detected) {
+            consecutiveErrors = 0
             onWakeDetected(detection.trailingCommand)
         }
     }
 
     override fun onResult(hypothesis: String?) {
+        if (paused) return
         val raw = hypothesis ?: return
         val detection = matcher.evaluate(raw)
         if (detection.detected) {
+            consecutiveErrors = 0
             onWakeDetected(detection.trailingCommand)
         }
     }
@@ -90,11 +123,22 @@ class VoskWakeWordEngine(
     }
 
     override fun onError(exception: Exception?) {
-        onStatusMessage(VoskAvailability.ERROR, "Vosk microphone error: ${exception?.message ?: "unknown"}")
+        if (paused) return
+        consecutiveErrors += 1
+        if (consecutiveErrors >= 3) {
+            stop()
+            onStatusMessage(
+                VoskAvailability.ERROR,
+                "Vosk microphone stopped after repeated errors: ${exception?.message ?: "unknown"}",
+            )
+        } else {
+            onStatusMessage(VoskAvailability.ERROR, "Vosk microphone error: ${exception?.message ?: "unknown"}")
+        }
     }
 
     override fun onTimeout() {
-        // Restart continuous wake-word listening cleanly after recognizer timeout.
-        speechService?.startListening(this)
+        if (!paused) {
+            speechService?.startListening(this)
+        }
     }
 }

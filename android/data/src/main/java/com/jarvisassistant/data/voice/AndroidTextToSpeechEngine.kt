@@ -5,9 +5,10 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Local Android TextToSpeech fallback engine with lifecycle and error handling.
+ * Local Android TextToSpeech engine with AudioFocus and truthful playback completion callbacks.
  */
 class AndroidTextToSpeechEngine(
     context: Context,
@@ -15,9 +16,11 @@ class AndroidTextToSpeechEngine(
     private val onError: (String) -> Unit = {},
 ) {
     private val appContext = context.applicationContext
+    private val audioFocus = AudioFocusHelper(appContext)
     @Volatile
     private var ready = false
     private var engine: TextToSpeech? = null
+    private val completionCallbacks = ConcurrentHashMap<String, (Boolean) -> Unit>()
 
     init {
         engine = TextToSpeech(appContext) { initCode ->
@@ -44,37 +47,63 @@ class AndroidTextToSpeechEngine(
                 }
 
                 override fun onDone(utteranceId: String?) {
+                    audioFocus.abandonFocus()
                     onSpeakingStateChanged(false)
+                    utteranceId?.let { completionCallbacks.remove(it)?.invoke(true) }
                 }
 
                 @Deprecated("Deprecated in API 21")
                 override fun onError(utteranceId: String?) {
+                    audioFocus.abandonFocus()
                     onSpeakingStateChanged(false)
                     this@AndroidTextToSpeechEngine.onError("TTS utterance playback failed.")
+                    utteranceId?.let { completionCallbacks.remove(it)?.invoke(false) }
+                }
+
+                override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                    audioFocus.abandonFocus()
+                    onSpeakingStateChanged(false)
+                    utteranceId?.let { completionCallbacks.remove(it)?.invoke(false) }
                 }
             }
         )
     }
 
-    fun speak(text: String): Boolean {
+    fun speak(text: String, onFinished: (Boolean) -> Unit = {}): Boolean {
         val message = text.trim()
-        if (message.isEmpty()) return false
+        if (message.isEmpty()) {
+            onFinished(false)
+            return false
+        }
         val active = engine
         if (!ready || active == null) {
             onError("Android TextToSpeech is unavailable or still initializing.")
+            onFinished(false)
             return false
         }
+        audioFocus.requestSpeechFocus()
         val id = "jarvis-tts-${UUID.randomUUID()}"
-        return active.speak(message, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS
+        completionCallbacks[id] = onFinished
+        val queued = active.speak(message, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS
+        if (!queued) {
+            completionCallbacks.remove(id)
+            audioFocus.abandonFocus()
+            onError("Failed to queue Android TextToSpeech utterance.")
+            onFinished(false)
+        }
+        return queued
     }
 
     fun stop() {
         engine?.stop()
+        audioFocus.abandonFocus()
+        completionCallbacks.values.forEach { it(false) }
+        completionCallbacks.clear()
         onSpeakingStateChanged(false)
     }
 
     fun release() {
-        engine?.stop()
+        stop()
         engine?.shutdown()
         engine = null
         ready = false
