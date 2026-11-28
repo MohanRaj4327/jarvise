@@ -1,8 +1,22 @@
 """Allowlisted Windows action dispatcher with confirmation gates."""
 
 from collections import deque
+from pathlib import Path
 import time
 
+from jarvis.actions.allowlist import WindowsAllowlistPolicy
+from jarvis.actions.handlers import (
+    handle_capture_screenshot,
+    handle_file_operation,
+    handle_lock_workstation,
+    handle_media_control,
+    handle_open_app,
+    handle_open_approved_path,
+    handle_run_workflow,
+    handle_set_volume,
+    handle_youtube_search,
+)
+from jarvis.actions.platform_adapter import WindowsPlatformAdapter
 from jarvis.actions.registry import SUPPORTED_WINDOWS_ACTIONS
 from jarvis.actions.system_info import collect_system_info
 from jarvis.core.contracts import (
@@ -17,7 +31,15 @@ from jarvis.core.contracts import (
 class ActionDispatcher:
     """Executes validated, allowlisted Windows actions and logs redacted audit entries."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        data_dir: Path | None = None,
+        policy: WindowsAllowlistPolicy | None = None,
+        adapter: WindowsPlatformAdapter | None = None,
+    ) -> None:
+        self._data_dir = data_dir or Path(".jarvis_data")
+        self._policy = policy or WindowsAllowlistPolicy(self._data_dir)
+        self._adapter = adapter or WindowsPlatformAdapter()
         self._specs = {spec.name: spec for spec in SUPPORTED_WINDOWS_ACTIONS}
         self._audit: deque[AuditEntry] = deque(maxlen=200)
 
@@ -62,28 +84,48 @@ class ActionDispatcher:
             self._record(device_id, request.action, result)
             return result
 
-        if request.action == "get_system_info":
-            info = collect_system_info()
-            result = CommandResult(
+        result = self._dispatch(request)
+        self._record(device_id, request.action, result)
+        return result
+
+    def _dispatch(self, request: CommandRequest) -> CommandResult:
+        action = request.action
+        if action == "get_system_info":
+            return CommandResult(
                 request_id=request.request_id,
                 status=ExecutionStatus.SUCCESS,
                 target_device=TargetDevice.WINDOWS,
-                action=request.action,
+                action=action,
                 message="Retrieved Windows system telemetry.",
-                data=info,
+                data=collect_system_info(),
             )
-        else:
-            result = CommandResult(
-                request_id=request.request_id,
-                status=ExecutionStatus.UNSUPPORTED,
-                target_device=TargetDevice.WINDOWS,
-                action=request.action,
-                message=f"Handler for '{request.action}' will be activated in Phase 7.",
-                error_code="NOT_YET_IMPLEMENTED",
-            )
+        if action == "open_app":
+            return handle_open_app(request, self._policy, self._adapter)
+        if action == "open_approved_path":
+            return handle_open_approved_path(request, self._policy, self._adapter)
+        if action == "set_volume":
+            return handle_set_volume(request, self._adapter)
+        if action == "capture_screenshot":
+            return handle_capture_screenshot(request, self._data_dir, self._adapter)
+        if action == "lock_workstation":
+            return handle_lock_workstation(request, self._adapter)
+        if action == "media_control":
+            return handle_media_control(request, self._adapter)
+        if action == "file_operation":
+            return handle_file_operation(request, self._policy)
+        if action == "run_workflow":
+            return handle_run_workflow(request, self._policy, self._adapter)
+        if action == "youtube_search":
+            return handle_youtube_search(request, self._adapter)
 
-        self._record(device_id, request.action, result)
-        return result
+        return CommandResult(
+            request_id=request.request_id,
+            status=ExecutionStatus.UNSUPPORTED,
+            target_device=TargetDevice.WINDOWS,
+            action=action,
+            message=f"No handler registered for '{action}'.",
+            error_code="NOT_YET_IMPLEMENTED",
+        )
 
     def _record(self, device_id: str, action: str, result: CommandResult) -> None:
         self._audit.append(

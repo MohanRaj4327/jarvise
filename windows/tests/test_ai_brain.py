@@ -34,6 +34,34 @@ class _FakeGenAIClient:
         self.models = _FakeModels(plans=plans, raise_error=raise_error)
 
 
+class _FakeActionAdapter:
+    def __init__(self) -> None:
+        self.urls: list[str] = []
+        self.locked = False
+
+    def launch_executable(self, exe_path: Path, args=None) -> int:
+        return 1234
+
+    def open_path(self, target: Path) -> None:
+        pass
+
+    def open_url(self, url: str) -> bool:
+        self.urls.append(url)
+        return True
+
+    def lock_workstation(self) -> bool:
+        self.locked = True
+        return True
+
+    def send_virtual_key(self, vk_code: int) -> None:
+        pass
+
+    def capture_screen(self, output_path: Path) -> tuple[int, int]:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"PNG")
+        return (1920, 1080)
+
+
 def _pair_client(
     tmp_path: Path,
     gemini_api_key: str = "",
@@ -43,6 +71,7 @@ def _pair_client(
         Settings(JARVIS_DATA_DIR=tmp_path, GEMINI_API_KEY=gemini_api_key),
         use_dpapi=False,
         genai_client=genai_client,
+        action_adapter=_FakeActionAdapter(),
     )
     client = TestClient(app)
     init_res = client.post("/api/v1/pair/init", json={"client_name": "Pixel 9"})
@@ -163,9 +192,10 @@ def test_offline_fallback_and_gemini_outage_truthful_execution(tmp_path: Path) -
     assert yt["brain_mode"] == "offline_fallback"
     assert yt["steps"][0]["action"] == "youtube_search"
     assert yt["steps"][0]["parameters"]["query"] == "Hukum by Anirudh"
-    # Phase 7 handler is not implemented yet -> must NEVER claim success
-    assert yt["steps"][0]["status"] == "unsupported"
-    assert "not yet executed" in yt["reply"].lower()
+    # Truthful reporting: opened search results, never claims music playback started
+    assert yt["steps"][0]["status"] == "success"
+    assert "search results" in yt["reply"].lower()
+    assert "playing" not in yt["reply"].lower()
 
     multi = _signed_request(
         client,
@@ -223,7 +253,7 @@ def test_clarification_confirmation_resumption_and_persistence(tmp_path: Path) -
     )
     assert confirmed["pending_confirmations"] == []
     assert confirmed["steps"][0]["action"] == "lock_workstation"
-    assert confirmed["steps"][0]["status"] == "unsupported"
+    assert confirmed["steps"][0]["status"] == "success"
 
     # Restart app and verify conversation history persisted on disk
     restarted_app = create_app(Settings(JARVIS_DATA_DIR=tmp_path), use_dpapi=False)

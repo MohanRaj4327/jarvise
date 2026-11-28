@@ -240,7 +240,7 @@ class AssistantOrchestrator:
                     data = step.result.data
                     segments.append(
                         f"Windows system status: CPU {data.get('cpu_percent', '?')}%, "
-                        f"RAM {data.get('memory_percent', '?')}% used."
+                        f"RAM {data.get('memory_used_percent', '?')}% used."
                     )
                 else:
                     segments.append(step.result.message)

@@ -4,6 +4,7 @@ import uvicorn
 from fastapi import FastAPI
 
 from jarvis.actions.dispatcher import ActionDispatcher
+from jarvis.actions.platform_adapter import WindowsPlatformAdapter
 from jarvis.ai.conversation_store import ConversationStore
 from jarvis.ai.orchestrator import AssistantOrchestrator
 from jarvis.ai.planner import GeminiPlanner, GenAIClientProtocol
@@ -21,6 +22,7 @@ def create_app(
     settings: Settings | None = None,
     use_dpapi: bool = True,
     genai_client: GenAIClientProtocol | None = None,
+    action_adapter: WindowsPlatformAdapter | None = None,
 ) -> FastAPI:
     """Build and configure the FastAPI instance with wired state dependencies."""
     cfg = settings or get_settings()
@@ -33,7 +35,7 @@ def create_app(
         nonce_cache=nonce_cache,
         max_clock_skew_seconds=cfg.max_clock_skew_seconds,
     )
-    dispatcher = ActionDispatcher()
+    dispatcher = ActionDispatcher(data_dir=cfg.data_dir, adapter=action_adapter)
     conversation_store = ConversationStore(data_dir=cfg.data_dir)
     planner = GeminiPlanner(
         api_key=cfg.gemini_api_key,
