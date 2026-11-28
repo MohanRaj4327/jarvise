@@ -1,6 +1,7 @@
 package com.jarvisassistant.app
 
 import android.Manifest
+import android.app.AppOpsManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -8,12 +9,15 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
+import com.jarvisassistant.data.actions.AndroidActionDispatcher
+import com.jarvisassistant.data.actions.AndroidScreenshotManager
 import com.jarvisassistant.data.voice.AndroidTextToSpeechEngine
 import com.jarvisassistant.data.voice.JarvisWakeWordForegroundService
 import com.jarvisassistant.data.voice.VoiceDictationManager
@@ -28,6 +32,8 @@ class MainActivity : ComponentActivity(), VoiceBridge {
 
     private lateinit var ttsEngine: AndroidTextToSpeechEngine
     private lateinit var dictationManager: VoiceDictationManager
+    private lateinit var screenshotManager: AndroidScreenshotManager
+    private lateinit var actionDispatcher: AndroidActionDispatcher
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -40,6 +46,15 @@ class MainActivity : ComponentActivity(), VoiceBridge {
                 mainViewModel.updatePermissionStatus("Notifications", granted)
             }
         }
+        if (grants.containsKey(Manifest.permission.READ_CONTACTS) || grants.containsKey(Manifest.permission.CALL_PHONE)) {
+            mainViewModel.updatePermissionStatus("Contacts & Phone", hasContactsAndPhonePermission())
+        }
+    }
+
+    private val screenCaptureLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { res ->
+        screenshotManager.storeConsentResult(res.resultCode, res.data)
     }
 
     private val wakeReceiver = object : BroadcastReceiver() {
@@ -73,8 +88,22 @@ class MainActivity : ComponentActivity(), VoiceBridge {
             onTranscript = { text, isFinal -> mainViewModel.onSpeechTranscript(text, isFinal) },
             onFailure = { reason -> mainViewModel.onVoiceError(reason) },
         )
+        screenshotManager = AndroidScreenshotManager(this)
+        actionDispatcher = AndroidActionDispatcher(
+            context = this,
+            screenshotManager = screenshotManager,
+            onRequestScreenCaptureConsent = {
+                screenCaptureLauncher.launch(screenshotManager.createConsentIntent())
+            },
+            onRequestCallPermissions = {
+                permissionLauncher.launch(
+                    arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE),
+                )
+            },
+        )
 
         mainViewModel.attachVoiceBridge(this)
+        mainViewModel.attachAndroidExecutor(actionDispatcher)
         syncRuntimePermissions()
         registerWakeReceiver()
 
@@ -85,8 +114,15 @@ class MainActivity : ComponentActivity(), VoiceBridge {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        syncRuntimePermissions()
+        mainViewModel.refreshBatteryTelemetry()
+    }
+
     override fun onDestroy() {
         runCatching { unregisterReceiver(wakeReceiver) }
+        mainViewModel.detachAndroidExecutor()
         mainViewModel.detachVoiceBridge()
         dictationManager.release()
         ttsEngine.release()
@@ -98,6 +134,24 @@ class MainActivity : ComponentActivity(), VoiceBridge {
             this,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasContactsAndPhonePermission(): Boolean {
+        val contacts = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.READ_CONTACTS,
+        ) == PackageManager.PERMISSION_GRANTED
+        val call = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CALL_PHONE,
+        ) == PackageManager.PERMISSION_GRANTED
+        return contacts && call
+    }
+
+    private fun hasUsageAccessPermission(): Boolean {
+        val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+        val mode = appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
+        return mode == AppOpsManager.MODE_ALLOWED
     }
 
     override fun requestMicrophonePermission() {
@@ -133,13 +187,13 @@ class MainActivity : ComponentActivity(), VoiceBridge {
     }
 
     override fun speak(text: String, backend: TtsBackend) {
-        // Remote Gemini/Piper WAV playback activates in Phase 8 transport bridge;
-        // Android TextToSpeech provides immediate local audio output and fallback.
         ttsEngine.speak(text)
     }
 
     private fun syncRuntimePermissions() {
         mainViewModel.updatePermissionStatus("Microphone", hasMicrophonePermission())
+        mainViewModel.updatePermissionStatus("Contacts & Phone", hasContactsAndPhonePermission())
+        mainViewModel.updatePermissionStatus("Usage Access", hasUsageAccessPermission())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val notifGranted = ContextCompat.checkSelfPermission(
                 this,

@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">JARVIS 2.0</string>
+    <string name="study_guard_description">Optional JARVIS Study Mode app guard that redirects away from user-selected distracting apps while Study Mode is active.</string>
 </resources>

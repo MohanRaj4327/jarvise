@@ -1,7 +1,12 @@
 package com.jarvisassistant.features.main
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.jarvisassistant.domain.actions.AndroidCommandExecutor
 import com.jarvisassistant.domain.ai.LocalIntentPlanner
+import com.jarvisassistant.domain.ai.PlannedStep
+import com.jarvisassistant.domain.model.CommandRequest
+import com.jarvisassistant.domain.model.ExecutionStatus
 import com.jarvisassistant.domain.model.TargetDevice
 import com.jarvisassistant.features.dashboard.AssistantMode
 import com.jarvisassistant.features.dashboard.ChatEntry
@@ -14,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 interface VoiceBridge {
@@ -31,11 +37,39 @@ class JarvisMainViewModel(
 ) : ViewModel() {
 
     private var voiceBridge: VoiceBridge? = null
+    private var androidExecutor: AndroidCommandExecutor? = null
+    private var pendingStepForConfirmation: PlannedStep? = null
     private var pendingVoiceAfterPermission = false
     private var pendingWakeAfterPermission = false
     private val conversationId: String = "conv-${UUID.randomUUID().toString().take(12)}"
     private val _uiState = MutableStateFlow(JarvisUiState())
     val uiState: StateFlow<JarvisUiState> = _uiState.asStateFlow()
+
+    fun attachAndroidExecutor(executor: AndroidCommandExecutor) {
+        androidExecutor = executor
+        refreshBatteryTelemetry()
+    }
+
+    fun detachAndroidExecutor() {
+        androidExecutor = null
+    }
+
+    fun refreshBatteryTelemetry() {
+        val executor = androidExecutor ?: return
+        viewModelScope.launch {
+            val res = executor.execute(
+                CommandRequest(
+                    requestId = "bat-${UUID.randomUUID().toString().take(8)}",
+                    targetDevice = TargetDevice.ANDROID,
+                    action = "get_battery_info",
+                )
+            )
+            val pct = res.data["battery_percent"]?.toIntOrNull()
+            if (pct != null && pct in 0..100) {
+                _uiState.update { it.copy(batteryPercent = pct) }
+            }
+        }
+    }
 
     fun attachVoiceBridge(bridge: VoiceBridge) {
         voiceBridge = bridge
@@ -172,15 +206,49 @@ class JarvisMainViewModel(
                 statusHeadline = if (enabled) "Study Mode active" else "Study Mode deactivated",
             )
         }
+        val executor = androidExecutor ?: return
+        viewModelScope.launch {
+            val res = executor.execute(
+                CommandRequest(
+                    requestId = "study-${UUID.randomUUID().toString().take(8)}",
+                    targetDevice = TargetDevice.ANDROID,
+                    action = "set_study_mode",
+                    parameters = mapOf("enabled" to if (enabled) "on" else "off"),
+                )
+            )
+            _uiState.update { it.copy(statusHeadline = res.message) }
+        }
     }
 
     fun toggleRoutine(routineId: String) {
+        var toggledRoutineName: String? = null
+        var toggledEnabled = false
         _uiState.update { state ->
             state.copy(
                 routines = state.routines.map { routine ->
-                    if (routine.id == routineId) routine.copy(enabled = !routine.enabled) else routine
+                    if (routine.id == routineId) {
+                        toggledEnabled = !routine.enabled
+                        toggledRoutineName = routine.name
+                        routine.copy(enabled = toggledEnabled)
+                    } else {
+                        routine
+                    }
                 },
             )
+        }
+        val executor = androidExecutor ?: return
+        val name = toggledRoutineName ?: return
+        if (toggledEnabled) {
+            viewModelScope.launch {
+                executor.execute(
+                    CommandRequest(
+                        requestId = "routine-${UUID.randomUUID().toString().take(8)}",
+                        targetDevice = TargetDevice.ANDROID,
+                        action = "schedule_routine",
+                        parameters = mapOf("name" to name, "delay_minutes" to "15"),
+                    )
+                )
+            }
         }
     }
 
@@ -224,6 +292,9 @@ class JarvisMainViewModel(
         )
 
         val firstConfirmation = plan.pendingConfirmations.firstOrNull()
+        pendingStepForConfirmation = firstConfirmation?.let { conf ->
+            plan.steps.firstOrNull { it.stepId == conf.stepId }
+        }
         val sensitiveConfirmation = firstConfirmation?.let {
             PendingConfirmation(
                 id = it.stepId,
@@ -234,9 +305,69 @@ class JarvisMainViewModel(
             )
         }
 
+        val executor = androidExecutor
+        val immediateAndroidSteps = if (executor != null && !plan.needsClarification && sensitiveConfirmation == null) {
+            plan.steps.filter { it.targetDevice == TargetDevice.ANDROID }
+        } else {
+            emptyList()
+        }
+
         val needsPcPair = !_uiState.value.pcPaired &&
             plan.steps.any { it.targetDevice == TargetDevice.WINDOWS } &&
             sensitiveConfirmation == null
+
+        if (immediateAndroidSteps.isNotEmpty() && executor != null) {
+            _uiState.update { state ->
+                state.copy(
+                    draftInput = "",
+                    assistantMode = AssistantMode.THINKING,
+                    chatEntries = state.chatEntries + userEntry,
+                )
+            }
+            viewModelScope.launch {
+                val results = immediateAndroidSteps.map { step ->
+                    executor.execute(
+                        CommandRequest(
+                            requestId = step.stepId,
+                            targetDevice = TargetDevice.ANDROID,
+                            action = step.action,
+                            parameters = step.parameters,
+                            confirmed = !step.requiresConfirmation,
+                            conversationId = conversationId,
+                        )
+                    )
+                }
+                val combined = results.joinToString(" ") { it.message }
+                val finalMessage = if (needsPcPair) {
+                    "$combined Windows companion is not paired yet for PC steps."
+                } else {
+                    combined
+                }
+                val badge = if (results.all { it.status == ExecutionStatus.SUCCESS }) "SUCCESS" else results.first().status.name
+                val entry = ChatEntry(
+                    id = UUID.randomUUID().toString(),
+                    isUser = false,
+                    text = finalMessage,
+                    timestampLabel = "Now",
+                    statusBadge = badge,
+                )
+                val batteryVal = results.firstNotNullOfOrNull { it.data["battery_percent"]?.toIntOrNull() }
+                val studyVal = results.firstOrNull { it.action == "set_study_mode" && it.status == ExecutionStatus.SUCCESS }
+                    ?.data?.get("enabled")?.let { it == "true" }
+                _uiState.update { state ->
+                    state.copy(
+                        assistantMode = AssistantMode.IDLE,
+                        batteryPercent = batteryVal ?: state.batteryPercent,
+                        studyModeActive = studyVal ?: state.studyModeActive,
+                        chatEntries = state.chatEntries + entry,
+                    )
+                }
+                if (speakReply) {
+                    voiceBridge?.speak(finalMessage, _uiState.value.selectedTtsBackend)
+                }
+            }
+            return
+        }
 
         val replyText = when {
             plan.needsClarification -> plan.clarificationQuestion ?: plan.reply
@@ -276,8 +407,42 @@ class JarvisMainViewModel(
     }
 
     fun resolveConfirmation(approved: Boolean) {
+        val pending = _uiState.value.pendingConfirmation ?: return
+        val step = pendingStepForConfirmation
+        pendingStepForConfirmation = null
+
+        val executor = androidExecutor
+        if (approved && executor != null && pending.targetDevice == "android") {
+            _uiState.update { it.copy(pendingConfirmation = null, assistantMode = AssistantMode.THINKING) }
+            viewModelScope.launch {
+                val res = executor.execute(
+                    CommandRequest(
+                        requestId = pending.id,
+                        targetDevice = TargetDevice.ANDROID,
+                        action = pending.action,
+                        parameters = step?.parameters.orEmpty(),
+                        confirmed = true,
+                        conversationId = conversationId,
+                    )
+                )
+                val note = ChatEntry(
+                    id = UUID.randomUUID().toString(),
+                    isUser = false,
+                    text = res.message,
+                    timestampLabel = "Now",
+                    statusBadge = res.status.name,
+                )
+                _uiState.update { state ->
+                    state.copy(
+                        assistantMode = AssistantMode.IDLE,
+                        chatEntries = state.chatEntries + note,
+                    )
+                }
+            }
+            return
+        }
+
         _uiState.update { state ->
-            val pending = state.pendingConfirmation ?: return@update state
             val note = ChatEntry(
                 id = UUID.randomUUID().toString(),
                 isUser = false,

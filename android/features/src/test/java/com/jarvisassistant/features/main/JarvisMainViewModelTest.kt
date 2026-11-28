@@ -1,17 +1,42 @@
 package com.jarvisassistant.features.main
 
+import com.jarvisassistant.domain.actions.AndroidCommandExecutor
+import com.jarvisassistant.domain.model.CommandRequest
+import com.jarvisassistant.domain.model.CommandResult
+import com.jarvisassistant.domain.model.ExecutionStatus
+import com.jarvisassistant.domain.model.TargetDevice
 import com.jarvisassistant.features.dashboard.AssistantMode
 import com.jarvisassistant.features.dashboard.ConnectionTransport
 import com.jarvisassistant.features.dashboard.TtsBackend
 import com.jarvisassistant.features.navigation.JarvisDestination
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class JarvisMainViewModelTest {
+
+    private val testDispatcher = UnconfinedTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
 
     @Test
     fun `navigation updates current destination`() {
@@ -97,5 +122,53 @@ class JarvisMainViewModelTest {
 
         vm.onVoiceError("Microphone audio capture failed.")
         assertEquals(AssistantMode.ERROR, vm.uiState.value.assistantMode)
+    }
+
+    @Test
+    fun `android executor executes battery telemetry, flashlight, and confirmed phone call`() {
+        val executed = mutableListOf<CommandRequest>()
+        val executor = object : AndroidCommandExecutor {
+            override suspend fun execute(request: CommandRequest): CommandResult {
+                executed.add(request)
+                return when (request.action) {
+                    "get_battery_info" -> CommandResult(
+                        requestId = request.requestId,
+                        status = ExecutionStatus.SUCCESS,
+                        targetDevice = TargetDevice.ANDROID,
+                        action = request.action,
+                        message = "Phone battery is 84% (charging).",
+                        data = mapOf("battery_percent" to "84"),
+                    )
+                    "call_contact" -> CommandResult(
+                        requestId = request.requestId,
+                        status = ExecutionStatus.SUCCESS,
+                        targetDevice = TargetDevice.ANDROID,
+                        action = request.action,
+                        message = "Initiated phone call to father.",
+                    )
+                    else -> CommandResult(
+                        requestId = request.requestId,
+                        status = ExecutionStatus.SUCCESS,
+                        targetDevice = TargetDevice.ANDROID,
+                        action = request.action,
+                        message = "Executed ${request.action}.",
+                    )
+                }
+            }
+        }
+
+        val vm = JarvisMainViewModel()
+        vm.attachAndroidExecutor(executor)
+        assertEquals(84, vm.uiState.value.batteryPercent)
+
+        vm.submitQuery("Jarvis, turn on my phone flashlight")
+        assertEquals("SUCCESS", vm.uiState.value.chatEntries.last().statusBadge)
+
+        vm.submitQuery("Jarvis, call father")
+        assertNotNull(vm.uiState.value.pendingConfirmation)
+        vm.resolveConfirmation(approved = true)
+        assertNull(vm.uiState.value.pendingConfirmation)
+        assertEquals("SUCCESS", vm.uiState.value.chatEntries.last().statusBadge)
+        assertTrue(executed.any { it.action == "call_contact" && it.confirmed && it.parameters["contact"] == "father" })
     }
 }
