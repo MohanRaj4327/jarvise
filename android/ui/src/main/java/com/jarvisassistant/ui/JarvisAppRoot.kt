@@ -145,6 +145,11 @@ fun JarvisAppRoot(viewModel: JarvisMainViewModel) {
                     state = state,
                     onEndpointChange = viewModel::updatePcEndpointUrl,
                     onSelectTransport = viewModel::updateTransportStatus,
+                    onStartPairing = viewModel::startPairing,
+                    onPinChange = viewModel::updatePairingPinInput,
+                    onCompletePairing = viewModel::completePairing,
+                    onCheckConnection = viewModel::checkPcConnection,
+                    onDisconnectPc = viewModel::disconnectAndForgetPc,
                     onDispatchCommand = { cmd ->
                         viewModel.submitQuery(cmd)
                         viewModel.navigateTo(JarvisDestination.ASSISTANT)

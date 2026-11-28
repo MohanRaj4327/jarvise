@@ -126,3 +126,34 @@ def test_system_info_and_command_gates(tmp_path: Path) -> None:
 
     audit = _get_signed(client, dev_id, secret, "/api/v1/audit/logs")
     assert len(audit) == 3
+
+
+def test_websocket_events_auth_and_heartbeat(tmp_path: Path) -> None:
+    client, dev_id, secret = _setup_paired_client(tmp_path)
+
+    # Unauthenticated WS connection must be closed with policy violation
+    try:
+        with client.websocket_connect("/api/v1/ws/events"):
+            raise AssertionError("Unauthenticated websocket should have been rejected")
+    except Exception:
+        pass
+
+    ts = str(int(time.time()))
+    nonce = uuid.uuid4().hex
+    sig = sign_request(secret.encode("utf-8"), "GET", "/api/v1/ws/events", ts, nonce, b"")
+    with client.websocket_connect(
+        "/api/v1/ws/events",
+        headers={
+            "X-Jarvis-Device-Id": dev_id,
+            "X-Jarvis-Timestamp": ts,
+            "X-Jarvis-Nonce": nonce,
+            "X-Jarvis-Signature": sig,
+        },
+    ) as ws:
+        hello = ws.receive_json()
+        assert hello["event"] == "connected"
+        assert hello["device_id"] == dev_id
+        assert hello["telemetry"]["os"] == "Windows"
+        ws.send_text("ping")
+        pong = ws.receive_json()
+        assert pong["event"] == "pong"

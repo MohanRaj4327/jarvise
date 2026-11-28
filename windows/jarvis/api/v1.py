@@ -1,6 +1,6 @@
 """Version 1 API router with pairing, HMAC auth, telemetry, and command execution."""
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 
 from jarvis.actions.registry import SUPPORTED_WINDOWS_ACTIONS
 from jarvis.actions.system_info import collect_system_info
@@ -206,6 +206,39 @@ def create_v1_router() -> APIRouter:
     ) -> TtsResponse:
         synth = request.app.state.voice_synthesizer
         return synth.synthesize(payload)
+
+    @router.websocket("/ws/events")
+    async def ws_events(websocket: WebSocket) -> None:
+        authenticator = websocket.app.state.authenticator
+        try:
+            device = authenticator.verify_parts(
+                method="GET",
+                path=websocket.url.path,
+                body=b"",
+                device_id=websocket.headers.get("X-Jarvis-Device-Id"),
+                timestamp=websocket.headers.get("X-Jarvis-Timestamp"),
+                nonce=websocket.headers.get("X-Jarvis-Nonce"),
+                signature=websocket.headers.get("X-Jarvis-Signature"),
+            )
+        except HTTPException:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
+
+        await websocket.accept()
+        await websocket.send_json(
+            {
+                "event": "connected",
+                "device_id": device.device_id,
+                "telemetry": collect_system_info(),
+            }
+        )
+        try:
+            while True:
+                msg = await websocket.receive_text()
+                if msg.strip().lower() == "ping":
+                    await websocket.send_json({"event": "pong", "device_id": device.device_id})
+        except WebSocketDisconnect:
+            return
 
     return router
 

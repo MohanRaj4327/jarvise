@@ -1,6 +1,17 @@
 package com.jarvisassistant.features.main
 
 import com.jarvisassistant.domain.actions.AndroidCommandExecutor
+import com.jarvisassistant.domain.ai.AssistantQueryRequest
+import com.jarvisassistant.domain.ai.AssistantQueryResponse
+import com.jarvisassistant.domain.ai.BrainMode
+import com.jarvisassistant.domain.ai.PendingConfirmationItem
+import com.jarvisassistant.domain.ai.PlannedStep
+import com.jarvisassistant.domain.ai.StepExecutionState
+import com.jarvisassistant.domain.companion.CompanionClient
+import com.jarvisassistant.domain.companion.CompanionCredentials
+import com.jarvisassistant.domain.companion.CompanionHealthStatus
+import com.jarvisassistant.domain.companion.PairingInitResult
+import com.jarvisassistant.domain.companion.RemoteTtsAudio
 import com.jarvisassistant.domain.model.CommandRequest
 import com.jarvisassistant.domain.model.CommandResult
 import com.jarvisassistant.domain.model.ExecutionStatus
@@ -170,5 +181,115 @@ class JarvisMainViewModelTest {
         assertNull(vm.uiState.value.pendingConfirmation)
         assertEquals("SUCCESS", vm.uiState.value.chatEntries.last().statusBadge)
         assertTrue(executed.any { it.action == "call_contact" && it.confirmed && it.parameters["contact"] == "father" })
+    }
+
+    @Test
+    fun `pairing flow, cross-device execution, and network fallback behave truthfully`() {
+        var stored: CompanionCredentials? = null
+        val storage = object : CredentialStorageBridge {
+            override fun getOrCreateDeviceId(): String = "android-test-1"
+            override fun loadCredentials(): CompanionCredentials? = stored
+            override fun saveCredentials(credentials: CompanionCredentials) { stored = credentials }
+            override fun clearCredentials() { stored = null }
+        }
+
+        var networkDown = false
+        val client = object : CompanionClient {
+            override suspend fun checkHealth(baseUrl: String) = Result.success(
+                CompanionHealthStatus("JARVIS", "2.0.0", geminiConfigured = true, pairedDevicesCount = 1),
+            )
+
+            override suspend fun initiatePairing(baseUrl: String, clientName: String) = Result.success(
+                PairingInitResult("pair-99", "ch-99", 9999999999L, true),
+            )
+
+            override suspend fun completePairing(
+                baseUrl: String,
+                pairingId: String,
+                deviceId: String,
+                deviceName: String,
+                pin: String,
+            ) = Result.success(CompanionCredentials(deviceId, deviceName, "secret-xyz", baseUrl))
+
+            override suspend fun getSystemInfo(credentials: CompanionCredentials) = Result.success(
+                mapOf("hostname" to "WIN11", "cpu_percent" to "15", "memory_used_percent" to "42"),
+            )
+
+            override suspend fun executeCommand(credentials: CompanionCredentials, request: CommandRequest) =
+                Result.failure<CommandResult>(RuntimeException("Unused"))
+
+            override suspend fun queryAssistant(
+                credentials: CompanionCredentials,
+                request: AssistantQueryRequest,
+            ): Result<AssistantQueryResponse> {
+                if (networkDown) return Result.failure(RuntimeException("Connection refused"))
+                if (request.confirmedStepIds.contains("step-lock")) {
+                    return Result.success(
+                        AssistantQueryResponse(
+                            conversationId = "conv-pc",
+                            reply = "Locked the Windows workstation.",
+                            intent = "lock_workstation",
+                            brainMode = BrainMode.GEMINI,
+                            steps = listOf(
+                                PlannedStep("step-lock", TargetDevice.WINDOWS, "lock_workstation", status = StepExecutionState.SUCCESS),
+                            ),
+                        )
+                    )
+                }
+                return Result.success(
+                    AssistantQueryResponse(
+                        conversationId = "conv-pc",
+                        reply = "Confirmation required for lock_workstation.",
+                        intent = "multi_device",
+                        brainMode = BrainMode.GEMINI,
+                        pendingConfirmations = listOf(
+                            PendingConfirmationItem("step-lock", TargetDevice.WINDOWS, "lock_workstation", "Lock PC", "Lock WIN11?"),
+                        ),
+                        pendingClientSteps = listOf(
+                            CommandRequest("step-flash", TargetDevice.ANDROID, "toggle_flashlight", mapOf("state" to "on"), confirmed = true),
+                        ),
+                    )
+                )
+            }
+
+            override suspend fun synthesizeTts(credentials: CompanionCredentials, text: String, backend: String) =
+                Result.success(RemoteTtsAudio(false, "android_tts_fallback", null, true, "fallback"))
+        }
+
+        val androidCalls = mutableListOf<String>()
+        val androidExec = object : AndroidCommandExecutor {
+            override suspend fun execute(request: CommandRequest): CommandResult {
+                androidCalls.add(request.action)
+                return CommandResult(request.requestId, ExecutionStatus.SUCCESS, TargetDevice.ANDROID, request.action, "Flashlight turned on.")
+            }
+        }
+
+        val vm = JarvisMainViewModel()
+        vm.attachAndroidExecutor(androidExec)
+        vm.attachCompanionBridge(client, storage)
+
+        vm.startPairing()
+        assertEquals("pair-99", vm.uiState.value.pairingId)
+        vm.updatePairingPinInput("654321")
+        vm.completePairing()
+        assertTrue(vm.uiState.value.pcPaired)
+        assertNotNull(stored)
+        assertTrue(vm.uiState.value.pcTelemetrySummary?.contains("WIN11") == true)
+
+        vm.submitQuery("Turn on flashlight and lock my PC")
+        assertTrue(androidCalls.contains("toggle_flashlight"))
+        assertNotNull(vm.uiState.value.pendingConfirmation)
+
+        vm.resolveConfirmation(approved = true)
+        assertNull(vm.uiState.value.pendingConfirmation)
+        assertEquals("SUCCESS", vm.uiState.value.chatEntries.last().statusBadge)
+
+        networkDown = true
+        vm.submitQuery("Turn on flashlight")
+        assertEquals("FALLBACK", vm.uiState.value.chatEntries.last().statusBadge)
+
+        vm.disconnectAndForgetPc()
+        assertFalse(vm.uiState.value.pcPaired)
+        assertNull(stored)
     }
 }

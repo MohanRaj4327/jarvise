@@ -34,6 +34,11 @@ fun DevicesScreen(
     state: JarvisUiState,
     onEndpointChange: (String) -> Unit,
     onSelectTransport: (ConnectionTransport, Boolean) -> Unit,
+    onStartPairing: () -> Unit,
+    onPinChange: (String) -> Unit,
+    onCompletePairing: () -> Unit,
+    onCheckConnection: () -> Unit,
+    onDisconnectPc: () -> Unit,
     onDispatchCommand: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -64,16 +69,58 @@ fun DevicesScreen(
                 singleLine = true,
             )
             Spacer(modifier = Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { onSelectTransport(ConnectionTransport.USB_ADB, true) }) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(onClick = { onSelectTransport(ConnectionTransport.USB_ADB, state.pcPaired) }) {
                     Text("USB / ADB")
                 }
-                FilledTonalButton(onClick = { onSelectTransport(ConnectionTransport.LAN_WIFI, true) }) {
+                FilledTonalButton(onClick = { onSelectTransport(ConnectionTransport.LAN_WIFI, state.pcPaired) }) {
                     Text("Wi-Fi LAN")
                 }
-                OutlinedButton(onClick = { onSelectTransport(ConnectionTransport.DISCONNECTED, false) }) {
-                    Text("Disconnect")
+                if (!state.pcPaired) {
+                    FilledTonalButton(onClick = onStartPairing) {
+                        Text("Start Pairing")
+                    }
+                } else {
+                    FilledTonalButton(onClick = onCheckConnection) {
+                        Text("Check Health")
+                    }
+                    OutlinedButton(onClick = onDisconnectPc) {
+                        Text("Unpair")
+                    }
                 }
+            }
+            if (state.pairingId != null && !state.pcPaired) {
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = state.pairingPinInput,
+                    onValueChange = onPinChange,
+                    label = { Text("6-digit PIN from PC Console") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(onClick = onCompletePairing) {
+                    Text("Verify PIN & Pair")
+                }
+            }
+            state.pairingStatusMessage?.let { msg ->
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = JarvisCyan,
+                )
+            }
+            state.pcTelemetrySummary?.let { telemetry ->
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = telemetry,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = JarvisTextMuted,
+                )
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(

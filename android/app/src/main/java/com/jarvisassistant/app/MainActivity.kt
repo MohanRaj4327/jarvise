@@ -18,10 +18,15 @@ import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
 import com.jarvisassistant.data.actions.AndroidActionDispatcher
 import com.jarvisassistant.data.actions.AndroidScreenshotManager
+import com.jarvisassistant.data.companion.OkHttpCompanionClient
+import com.jarvisassistant.data.security.AndroidCredentialStore
 import com.jarvisassistant.data.voice.AndroidTextToSpeechEngine
 import com.jarvisassistant.data.voice.JarvisWakeWordForegroundService
+import com.jarvisassistant.data.voice.RemoteAudioPlayer
 import com.jarvisassistant.data.voice.VoiceDictationManager
+import com.jarvisassistant.domain.companion.CompanionCredentials
 import com.jarvisassistant.features.dashboard.TtsBackend
+import com.jarvisassistant.features.main.CredentialStorageBridge
 import com.jarvisassistant.features.main.JarvisMainViewModel
 import com.jarvisassistant.features.main.VoiceBridge
 import com.jarvisassistant.ui.JarvisAppRoot
@@ -31,9 +36,11 @@ class MainActivity : ComponentActivity(), VoiceBridge {
     private val mainViewModel: JarvisMainViewModel by viewModels()
 
     private lateinit var ttsEngine: AndroidTextToSpeechEngine
+    private lateinit var remoteAudioPlayer: RemoteAudioPlayer
     private lateinit var dictationManager: VoiceDictationManager
     private lateinit var screenshotManager: AndroidScreenshotManager
     private lateinit var actionDispatcher: AndroidActionDispatcher
+    private lateinit var credentialStore: AndroidCredentialStore
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -83,6 +90,11 @@ class MainActivity : ComponentActivity(), VoiceBridge {
             onSpeakingStateChanged = { speaking -> mainViewModel.onSpeakingChanged(speaking) },
             onError = { err -> mainViewModel.onVoiceError(err) },
         )
+        remoteAudioPlayer = RemoteAudioPlayer(
+            context = this,
+            onStateChanged = { speaking -> mainViewModel.onSpeakingChanged(speaking) },
+            onError = { err -> mainViewModel.onVoiceError(err) },
+        )
         dictationManager = VoiceDictationManager(
             context = this,
             onTranscript = { text, isFinal -> mainViewModel.onSpeechTranscript(text, isFinal) },
@@ -101,9 +113,19 @@ class MainActivity : ComponentActivity(), VoiceBridge {
                 )
             },
         )
+        credentialStore = AndroidCredentialStore(this)
 
         mainViewModel.attachVoiceBridge(this)
         mainViewModel.attachAndroidExecutor(actionDispatcher)
+        mainViewModel.attachCompanionBridge(
+            client = OkHttpCompanionClient(),
+            storage = object : CredentialStorageBridge {
+                override fun getOrCreateDeviceId(): String = credentialStore.getOrCreateDeviceId()
+                override fun loadCredentials(): CompanionCredentials? = credentialStore.loadCredentials()
+                override fun saveCredentials(credentials: CompanionCredentials) = credentialStore.saveCredentials(credentials)
+                override fun clearCredentials() = credentialStore.clearCredentials()
+            },
+        )
         syncRuntimePermissions()
         registerWakeReceiver()
 
@@ -125,6 +147,7 @@ class MainActivity : ComponentActivity(), VoiceBridge {
         mainViewModel.detachAndroidExecutor()
         mainViewModel.detachVoiceBridge()
         dictationManager.release()
+        remoteAudioPlayer.stop()
         ttsEngine.release()
         super.onDestroy()
     }
@@ -189,6 +212,8 @@ class MainActivity : ComponentActivity(), VoiceBridge {
     override fun speak(text: String, backend: TtsBackend) {
         ttsEngine.speak(text)
     }
+
+    override fun playRemoteAudio(wavBytes: ByteArray): Boolean = remoteAudioPlayer.playWavBytes(wavBytes)
 
     private fun syncRuntimePermissions() {
         mainViewModel.updatePermissionStatus("Microphone", hasMicrophonePermission())

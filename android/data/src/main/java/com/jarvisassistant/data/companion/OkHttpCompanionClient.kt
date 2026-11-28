@@ -1,0 +1,338 @@
+package com.jarvisassistant.data.companion
+
+import com.jarvisassistant.domain.ai.AssistantQueryRequest
+import com.jarvisassistant.domain.ai.AssistantQueryResponse
+import com.jarvisassistant.domain.ai.BrainMode
+import com.jarvisassistant.domain.ai.PendingConfirmationItem
+import com.jarvisassistant.domain.ai.PlannedStep
+import com.jarvisassistant.domain.ai.StepExecutionState
+import com.jarvisassistant.domain.companion.CompanionClient
+import com.jarvisassistant.domain.companion.CompanionCredentials
+import com.jarvisassistant.domain.companion.CompanionHealthStatus
+import com.jarvisassistant.domain.companion.PairingInitResult
+import com.jarvisassistant.domain.companion.RemoteTtsAudio
+import com.jarvisassistant.domain.model.CommandRequest
+import com.jarvisassistant.domain.model.CommandResult
+import com.jarvisassistant.domain.model.ExecutionStatus
+import com.jarvisassistant.domain.model.TargetDevice
+import com.jarvisassistant.domain.security.HmacSigner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+/**
+ * Production OkHttp client communicating with the JARVIS 2.0 Windows companion over /api/v1
+ * using HMAC-SHA256 + timestamp + single-use nonce anti-replay headers.
+ */
+class OkHttpCompanionClient(
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .build(),
+) : CompanionClient {
+
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+    override suspend fun checkHealth(baseUrl: String): Result<CompanionHealthStatus> =
+        executeUnauthenticated("GET", normalizeUrl(baseUrl), "/api/v1/health", null) { body ->
+            val obj = JSONObject(body)
+            CompanionHealthStatus(
+                service = obj.optString("service", "JARVIS Windows Companion"),
+                version = obj.optString("version", "2.0.0"),
+                geminiConfigured = obj.optBoolean("gemini_configured", false),
+                pairedDevicesCount = obj.optInt("paired_devices_count", 0),
+            )
+        }
+
+    override suspend fun initiatePairing(baseUrl: String, clientName: String): Result<PairingInitResult> {
+        val payload = JSONObject().put("client_name", clientName).toString()
+        return executeUnauthenticated("POST", normalizeUrl(baseUrl), "/api/v1/pair/init", payload) { body ->
+            val obj = JSONObject(body)
+            PairingInitResult(
+                pairingId = obj.getString("pairing_id"),
+                challenge = obj.getString("challenge"),
+                expiresAt = obj.getLong("expires_at"),
+                pinRequired = obj.optBoolean("pin_required", true),
+            )
+        }
+    }
+
+    override suspend fun completePairing(
+        baseUrl: String,
+        pairingId: String,
+        deviceId: String,
+        deviceName: String,
+        pin: String,
+    ): Result<CompanionCredentials> {
+        val normalized = normalizeUrl(baseUrl)
+        val payload = JSONObject()
+            .put("pairing_id", pairingId)
+            .put("device_id", deviceId)
+            .put("device_name", deviceName)
+            .put("pin", pin.trim())
+            .put("client_public_hint", "android-keystore-hmac")
+            .toString()
+        return executeUnauthenticated("POST", normalized, "/api/v1/pair/complete", payload) { body ->
+            val obj = JSONObject(body)
+            CompanionCredentials(
+                deviceId = obj.getString("device_id"),
+                deviceName = obj.getString("device_name"),
+                sharedSecret = obj.getString("shared_secret"),
+                baseUrl = normalized,
+            )
+        }
+    }
+
+    override suspend fun getSystemInfo(credentials: CompanionCredentials): Result<Map<String, String>> =
+        executeSigned("GET", credentials, "/api/v1/system/info", null) { body ->
+            val obj = JSONObject(body).getJSONObject("telemetry")
+            buildMap {
+                obj.keys().forEach { key -> put(key, obj.opt(key)?.toString().orEmpty()) }
+            }
+        }
+
+    override suspend fun executeCommand(
+        credentials: CompanionCredentials,
+        request: CommandRequest,
+    ): Result<CommandResult> {
+        val params = JSONObject().apply {
+            request.parameters.forEach { (k, v) -> put(k, v) }
+        }
+        val payload = JSONObject()
+            .put("request_id", request.requestId)
+            .put("target_device", request.targetDevice.name.lowercase())
+            .put("action", request.action)
+            .put("parameters", params)
+            .put("confirmed", request.confirmed)
+            .apply { if (request.conversationId != null) put("conversation_id", request.conversationId) }
+            .toString()
+
+        return executeSigned("POST", credentials, "/api/v1/commands/execute", payload) { body ->
+            parseCommandResult(JSONObject(body))
+        }
+    }
+
+    override suspend fun queryAssistant(
+        credentials: CompanionCredentials,
+        request: AssistantQueryRequest,
+    ): Result<AssistantQueryResponse> {
+        val confirmedArr = JSONArray().apply {
+            request.confirmedStepIds.forEach { put(it) }
+        }
+        val payload = JSONObject()
+            .put("text", request.text)
+            .put("source_device", request.sourceDevice.name.lowercase())
+            .put("confirmed_step_ids", confirmedArr)
+            .apply { if (request.conversationId != null) put("conversation_id", request.conversationId) }
+            .toString()
+
+        return executeSigned("POST", credentials, "/api/v1/assistant/query", payload) { body ->
+            parseAssistantResponse(JSONObject(body))
+        }
+    }
+
+    override suspend fun synthesizeTts(
+        credentials: CompanionCredentials,
+        text: String,
+        backend: String,
+    ): Result<RemoteTtsAudio> {
+        val payload = JSONObject()
+            .put("text", text)
+            .put("backend", backend)
+            .toString()
+        return executeSigned("POST", credentials, "/api/v1/voice/tts", payload) { body ->
+            val obj = JSONObject(body)
+            val b64 = if (obj.isNull("audio_base64")) null else obj.optString("audio_base64", "")
+            val bytes = if (!b64.isNullOrBlank()) Base64.getDecoder().decode(b64) else null
+            RemoteTtsAudio(
+                success = obj.optBoolean("success", false),
+                backendUsed = obj.optString("backend_used", "android_tts_fallback"),
+                audioBytes = bytes,
+                fallbackToClientTts = obj.optBoolean("fallback_to_client_tts", true),
+                detail = obj.optString("detail", ""),
+            )
+        }
+    }
+
+    private suspend fun <T> executeUnauthenticated(
+        method: String,
+        baseUrl: String,
+        path: String,
+        jsonBody: String?,
+        parser: (String) -> T,
+    ): Result<T> = withContext(Dispatchers.IO) {
+        val builder = Request.Builder().url("$baseUrl$path")
+        if (method == "POST") {
+            builder.post((jsonBody ?: "{}").toRequestBody(jsonMedia))
+        } else {
+            builder.get()
+        }
+        runRequest(builder.build(), parser)
+    }
+
+    private suspend fun <T> executeSigned(
+        method: String,
+        credentials: CompanionCredentials,
+        path: String,
+        jsonBody: String?,
+        parser: (String) -> T,
+    ): Result<T> = withContext(Dispatchers.IO) {
+        val rawBytes = jsonBody?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
+        val ts = (System.currentTimeMillis() / 1000L).toString()
+        val nonce = UUID.randomUUID().toString().replace("-", "")
+        val signature = HmacSigner.signRequest(
+            secretUtf8 = credentials.sharedSecret.toByteArray(Charsets.UTF_8),
+            method = method,
+            path = path,
+            timestamp = ts,
+            nonce = nonce,
+            body = rawBytes,
+        )
+        val baseUrl = normalizeUrl(credentials.baseUrl)
+        val builder = Request.Builder()
+            .url("$baseUrl$path")
+            .header("X-Jarvis-Device-Id", credentials.deviceId)
+            .header("X-Jarvis-Timestamp", ts)
+            .header("X-Jarvis-Nonce", nonce)
+            .header("X-Jarvis-Signature", signature)
+
+        if (method == "POST") {
+            builder.post(rawBytes.toRequestBody(jsonMedia))
+        } else {
+            builder.get()
+        }
+        runRequest(builder.build(), parser)
+    }
+
+    private fun <T> runRequest(request: Request, parser: (String) -> T): Result<T> {
+        return try {
+            httpClient.newCall(request).execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val detail = runCatching { JSONObject(text).optString("detail") }.getOrNull()
+                    val msg = if (!detail.isNullOrBlank()) detail else "HTTP ${response.code}"
+                    return Result.failure(IOException(msg))
+                }
+                Result.success(parser(text))
+            }
+        } catch (exc: Exception) {
+            Result.failure(exc)
+        }
+    }
+
+    private fun normalizeUrl(raw: String): String = raw.trim().trimEnd('/')
+
+    private fun parseCommandResult(obj: JSONObject): CommandResult {
+        val statusStr = obj.optString("status", "failed").uppercase()
+        val status = runCatching { ExecutionStatus.valueOf(statusStr) }.getOrDefault(ExecutionStatus.FAILED)
+        val targetStr = obj.optString("target_device", "windows").uppercase()
+        val target = runCatching { TargetDevice.valueOf(targetStr) }.getOrDefault(TargetDevice.WINDOWS)
+        val dataObj = obj.optJSONObject("data")
+        val dataMap = buildMap {
+            dataObj?.keys()?.forEach { k -> put(k, dataObj.opt(k)?.toString().orEmpty()) }
+        }
+        return CommandResult(
+            requestId = obj.getString("request_id"),
+            status = status,
+            targetDevice = target,
+            action = obj.getString("action"),
+            message = obj.getString("message"),
+            data = dataMap,
+            errorCode = if (obj.isNull("error_code")) null else obj.optString("error_code", ""),
+        )
+    }
+
+    private fun parseAssistantResponse(obj: JSONObject): AssistantQueryResponse {
+        val brainMode = if (obj.optString("brain_mode") == "gemini") {
+            BrainMode.GEMINI
+        } else {
+            BrainMode.OFFLINE_FALLBACK
+        }
+        val stepsArr = obj.optJSONArray("steps") ?: JSONArray()
+        val steps = buildList {
+            for (i in 0 until stepsArr.length()) {
+                val s = stepsArr.getJSONObject(i)
+                val target = runCatching { TargetDevice.valueOf(s.optString("target_device", "windows").uppercase()) }
+                    .getOrDefault(TargetDevice.WINDOWS)
+                val state = runCatching { StepExecutionState.valueOf(s.optString("status", "planned").uppercase()) }
+                    .getOrDefault(StepExecutionState.PLANNED)
+                val paramsObj = s.optJSONObject("parameters")
+                val params = buildMap {
+                    paramsObj?.keys()?.forEach { k -> put(k, paramsObj.opt(k)?.toString().orEmpty()) }
+                }
+                add(
+                    PlannedStep(
+                        stepId = s.getString("step_id"),
+                        targetDevice = target,
+                        action = s.getString("action"),
+                        parameters = params,
+                        requiresConfirmation = s.optBoolean("requires_confirmation", false),
+                        reason = s.optString("reason", ""),
+                        status = state,
+                    )
+                )
+            }
+        }
+
+        val confArr = obj.optJSONArray("pending_confirmations") ?: JSONArray()
+        val confirmations = buildList {
+            for (i in 0 until confArr.length()) {
+                val c = confArr.getJSONObject(i)
+                val target = runCatching { TargetDevice.valueOf(c.optString("target_device", "windows").uppercase()) }
+                    .getOrDefault(TargetDevice.WINDOWS)
+                add(
+                    PendingConfirmationItem(
+                        stepId = c.getString("step_id"),
+                        targetDevice = target,
+                        action = c.getString("action"),
+                        title = c.getString("title"),
+                        description = c.getString("description"),
+                    )
+                )
+            }
+        }
+
+        val clientArr = obj.optJSONArray("pending_client_steps") ?: JSONArray()
+        val clientSteps = buildList {
+            for (i in 0 until clientArr.length()) {
+                val cs = clientArr.getJSONObject(i)
+                val paramsObj = cs.optJSONObject("parameters")
+                val params = buildMap {
+                    paramsObj?.keys()?.forEach { k -> put(k, paramsObj.opt(k)?.toString().orEmpty()) }
+                }
+                add(
+                    CommandRequest(
+                        requestId = cs.getString("request_id"),
+                        targetDevice = TargetDevice.ANDROID,
+                        action = cs.getString("action"),
+                        parameters = params,
+                        confirmed = cs.optBoolean("confirmed", false),
+                        conversationId = if (cs.isNull("conversation_id")) null else cs.optString("conversation_id"),
+                    )
+                )
+            }
+        }
+
+        return AssistantQueryResponse(
+            conversationId = obj.getString("conversation_id"),
+            reply = obj.getString("reply"),
+            intent = obj.optString("intent", "unknown"),
+            brainMode = brainMode,
+            needsClarification = obj.optBoolean("needs_clarification", false),
+            clarificationQuestion = if (obj.isNull("clarification_question")) null else obj.optString("clarification_question"),
+            steps = steps,
+            pendingConfirmations = confirmations,
+            pendingClientSteps = clientSteps,
+        )
+    }
+}

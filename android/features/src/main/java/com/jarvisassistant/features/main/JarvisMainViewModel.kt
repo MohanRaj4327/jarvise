@@ -3,8 +3,12 @@ package com.jarvisassistant.features.main
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.jarvisassistant.domain.actions.AndroidCommandExecutor
+import com.jarvisassistant.domain.ai.AssistantQueryRequest
 import com.jarvisassistant.domain.ai.LocalIntentPlanner
 import com.jarvisassistant.domain.ai.PlannedStep
+import com.jarvisassistant.domain.ai.StepExecutionState
+import com.jarvisassistant.domain.companion.CompanionClient
+import com.jarvisassistant.domain.companion.CompanionCredentials
 import com.jarvisassistant.domain.model.CommandRequest
 import com.jarvisassistant.domain.model.ExecutionStatus
 import com.jarvisassistant.domain.model.TargetDevice
@@ -30,6 +34,14 @@ interface VoiceBridge {
     fun startWakeWordService()
     fun stopWakeWordService()
     fun speak(text: String, backend: TtsBackend)
+    fun playRemoteAudio(wavBytes: ByteArray): Boolean = false
+}
+
+interface CredentialStorageBridge {
+    fun getOrCreateDeviceId(): String
+    fun loadCredentials(): CompanionCredentials?
+    fun saveCredentials(credentials: CompanionCredentials)
+    fun clearCredentials()
 }
 
 class JarvisMainViewModel(
@@ -38,12 +50,27 @@ class JarvisMainViewModel(
 
     private var voiceBridge: VoiceBridge? = null
     private var androidExecutor: AndroidCommandExecutor? = null
+    private var companionClient: CompanionClient? = null
+    private var credentialStorage: CredentialStorageBridge? = null
+    private var activeCredentials: CompanionCredentials? = null
+
     private var pendingStepForConfirmation: PlannedStep? = null
+    private var lastSubmittedTextForConfirmation: String = ""
     private var pendingVoiceAfterPermission = false
     private var pendingWakeAfterPermission = false
-    private val conversationId: String = "conv-${UUID.randomUUID().toString().take(12)}"
+
+    private var conversationId: String = "conv-${UUID.randomUUID().toString().take(12)}"
     private val _uiState = MutableStateFlow(JarvisUiState())
     val uiState: StateFlow<JarvisUiState> = _uiState.asStateFlow()
+
+    fun attachVoiceBridge(bridge: VoiceBridge) {
+        voiceBridge = bridge
+        updatePermissionStatus("Microphone", bridge.hasMicrophonePermission())
+    }
+
+    fun detachVoiceBridge() {
+        voiceBridge = null
+    }
 
     fun attachAndroidExecutor(executor: AndroidCommandExecutor) {
         androidExecutor = executor
@@ -52,6 +79,28 @@ class JarvisMainViewModel(
 
     fun detachAndroidExecutor() {
         androidExecutor = null
+    }
+
+    fun attachCompanionBridge(client: CompanionClient, storage: CredentialStorageBridge) {
+        companionClient = client
+        credentialStorage = storage
+        val saved = storage.loadCredentials()
+        if (saved != null) {
+            activeCredentials = saved
+            _uiState.update {
+                it.copy(
+                    pcPaired = true,
+                    pcEndpointUrl = saved.baseUrl,
+                    connectionTransport = if (saved.baseUrl.contains("127.0.0.1") || saved.baseUrl.contains("localhost")) {
+                        ConnectionTransport.USB_ADB
+                    } else {
+                        ConnectionTransport.LAN_WIFI
+                    },
+                    pairingStatusMessage = "Loaded encrypted pairing credentials for ${saved.deviceId}.",
+                )
+            }
+            checkPcConnection()
+        }
     }
 
     fun refreshBatteryTelemetry() {
@@ -69,15 +118,6 @@ class JarvisMainViewModel(
                 _uiState.update { it.copy(batteryPercent = pct) }
             }
         }
-    }
-
-    fun attachVoiceBridge(bridge: VoiceBridge) {
-        voiceBridge = bridge
-        updatePermissionStatus("Microphone", bridge.hasMicrophonePermission())
-    }
-
-    fun detachVoiceBridge() {
-        voiceBridge = null
     }
 
     fun updatePermissionStatus(name: String, granted: Boolean) {
@@ -106,6 +146,126 @@ class JarvisMainViewModel(
 
     fun updateDraftInput(value: String) {
         _uiState.update { it.copy(draftInput = value) }
+    }
+
+    fun updatePairingPinInput(pin: String) {
+        _uiState.update { it.copy(pairingPinInput = pin.filter { ch -> ch.isDigit() }.take(6)) }
+    }
+
+    fun startPairing() {
+        val client = companionClient ?: return
+        val baseUrl = _uiState.value.pcEndpointUrl.trim()
+        _uiState.update { it.copy(pairingStatusMessage = "Contacting Windows companion at $baseUrl...") }
+        viewModelScope.launch {
+            client.initiatePairing(baseUrl, "JARVIS Android")
+                .onSuccess { init ->
+                    _uiState.update {
+                        it.copy(
+                            pairingId = init.pairingId,
+                            pairingPinInput = "",
+                            pairingStatusMessage = "Pairing started. Enter the 6-digit PIN displayed in the Windows console.",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(pairingStatusMessage = "Pairing failed: ${err.message ?: "Companion unreachable"}")
+                    }
+                }
+        }
+    }
+
+    fun completePairing() {
+        val client = companionClient ?: return
+        val storage = credentialStorage ?: return
+        val pairingId = _uiState.value.pairingId ?: return
+        val pin = _uiState.value.pairingPinInput.trim()
+        if (pin.length != 6) {
+            _uiState.update { it.copy(pairingStatusMessage = "Enter all 6 digits of the pairing PIN.") }
+            return
+        }
+        val baseUrl = _uiState.value.pcEndpointUrl.trim()
+        val deviceId = storage.getOrCreateDeviceId()
+
+        viewModelScope.launch {
+            client.completePairing(baseUrl, pairingId, deviceId, "JARVIS Android", pin)
+                .onSuccess { creds ->
+                    storage.saveCredentials(creds)
+                    activeCredentials = creds
+                    _uiState.update {
+                        it.copy(
+                            pcPaired = true,
+                            pairingId = null,
+                            pairingPinInput = "",
+                            connectionTransport = if (baseUrl.contains("127.0.0.1") || baseUrl.contains("localhost")) {
+                                ConnectionTransport.USB_ADB
+                            } else {
+                                ConnectionTransport.LAN_WIFI
+                            },
+                            statusHeadline = "Secure PC Link Active",
+                            pairingStatusMessage = "Paired securely with HMAC-SHA256.",
+                        )
+                    }
+                    checkPcConnection()
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(pairingStatusMessage = "PIN verification failed: ${err.message ?: "error"}")
+                    }
+                }
+        }
+    }
+
+    fun checkPcConnection() {
+        val client = companionClient ?: return
+        val creds = activeCredentials
+        val baseUrl = creds?.baseUrl ?: _uiState.value.pcEndpointUrl.trim()
+        viewModelScope.launch {
+            val health = client.checkHealth(baseUrl)
+            if (health.isFailure) {
+                _uiState.update {
+                    it.copy(
+                        pairingStatusMessage = "Companion offline: ${health.exceptionOrNull()?.message}",
+                        statusHeadline = "PC Companion Unreachable",
+                    )
+                }
+                return@launch
+            }
+            if (creds != null) {
+                client.getSystemInfo(creds)
+                    .onSuccess { info ->
+                        val summary = "Host ${info["hostname"] ?: "PC"} • CPU ${info["cpu_percent"] ?: "?"}% • RAM ${info["memory_used_percent"] ?: "?"}%"
+                        _uiState.update {
+                            it.copy(
+                                pcTelemetrySummary = summary,
+                                pairingStatusMessage = "Authenticated HMAC link verified.",
+                                statusHeadline = "Systems Nominal",
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        _uiState.update {
+                            it.copy(pairingStatusMessage = "Auth check failed: ${err.message}")
+                        }
+                    }
+            }
+        }
+    }
+
+    fun disconnectAndForgetPc() {
+        credentialStorage?.clearCredentials()
+        activeCredentials = null
+        _uiState.update {
+            it.copy(
+                pcPaired = false,
+                pairingId = null,
+                pairingPinInput = "",
+                pcTelemetrySummary = null,
+                connectionTransport = ConnectionTransport.DISCONNECTED,
+                statusHeadline = "PC Companion Unpaired",
+                pairingStatusMessage = "Credentials cleared from Android Keystore.",
+            )
+        }
     }
 
     fun toggleVoiceListening() {
@@ -277,6 +437,7 @@ class JarvisMainViewModel(
     fun submitQuery(rawText: String = _uiState.value.draftInput, speakReply: Boolean = false) {
         val text = rawText.trim()
         if (text.isEmpty()) return
+        lastSubmittedTextForConfirmation = text
 
         val userEntry = ChatEntry(
             id = UUID.randomUUID().toString(),
@@ -285,8 +446,142 @@ class JarvisMainViewModel(
             timestampLabel = "Now",
         )
 
+        val client = companionClient
+        val creds = activeCredentials
+        if (_uiState.value.pcPaired && client != null && creds != null) {
+            _uiState.update { state ->
+                state.copy(
+                    draftInput = "",
+                    assistantMode = AssistantMode.THINKING,
+                    chatEntries = state.chatEntries + userEntry,
+                )
+            }
+            viewModelScope.launch {
+                executeViaCompanion(
+                    client = client,
+                    creds = creds,
+                    request = AssistantQueryRequest(
+                        text = text,
+                        conversationId = conversationId,
+                        sourceDevice = TargetDevice.ANDROID,
+                    ),
+                    speakReply = speakReply,
+                    fallbackRawText = text,
+                )
+            }
+            return
+        }
+
+        handleLocalPlan(userEntry = userEntry, rawText = text, speakReply = speakReply)
+    }
+
+    private suspend fun executeViaCompanion(
+        client: CompanionClient,
+        creds: CompanionCredentials,
+        request: AssistantQueryRequest,
+        speakReply: Boolean,
+        fallbackRawText: String?,
+    ) {
+        val remote = client.queryAssistant(creds, request)
+        if (remote.isFailure) {
+            val errMsg = remote.exceptionOrNull()?.message ?: "Companion request failed"
+            if (fallbackRawText != null) {
+                val localPlan = localPlanner.plan(fallbackRawText, conversationId, TargetDevice.ANDROID)
+                val androidExec = androidExecutor
+                val androidSteps = localPlan.steps.filter { it.targetDevice == TargetDevice.ANDROID && !it.requiresConfirmation }
+                val localSummary = if (androidExec != null && androidSteps.isNotEmpty()) {
+                    val executedMessages = mutableListOf<String>()
+                    for (step in androidSteps) {
+                        executedMessages.add(
+                            androidExec.execute(
+                                CommandRequest(step.stepId, TargetDevice.ANDROID, step.action, step.parameters, true, conversationId)
+                            ).message
+                        )
+                    }
+                    executedMessages.joinToString(" ")
+                } else {
+                    localPlan.reply
+                }
+                val entry = ChatEntry(
+                    id = UUID.randomUUID().toString(),
+                    isUser = false,
+                    text = "Windows link unavailable ($errMsg). Local fallback: $localSummary",
+                    timestampLabel = "Now",
+                    statusBadge = "FALLBACK",
+                )
+                _uiState.update { it.copy(assistantMode = AssistantMode.IDLE, chatEntries = it.chatEntries + entry) }
+            }
+            return
+        }
+
+        val resp = remote.getOrThrow()
+        conversationId = resp.conversationId
+
+        val androidResults = mutableListOf<String>()
+        val exec = androidExecutor
+        if (exec != null && resp.pendingClientSteps.isNotEmpty()) {
+            for (step in resp.pendingClientSteps) {
+                val res = exec.execute(step)
+                androidResults.add(res.message)
+                res.data["battery_percent"]?.toIntOrNull()?.let { pct ->
+                    _uiState.update { it.copy(batteryPercent = pct) }
+                }
+                if (res.action == "set_study_mode" && res.status == ExecutionStatus.SUCCESS) {
+                    val enabled = res.data["enabled"] == "true"
+                    _uiState.update { it.copy(studyModeActive = enabled) }
+                }
+            }
+        }
+
+        val firstConf = resp.pendingConfirmations.firstOrNull()
+        val pendingUi = firstConf?.let {
+            PendingConfirmation(
+                id = it.stepId,
+                title = it.title,
+                description = it.description,
+                targetDevice = it.targetDevice.name.lowercase(),
+                action = it.action,
+            )
+        }
+
+        val combinedText = buildString {
+            append(resp.reply)
+            if (androidResults.isNotEmpty()) {
+                append(" ")
+                append(androidResults.joinToString(" "))
+            }
+        }.trim()
+
+        val badge = when {
+            resp.needsClarification -> "CLARIFY"
+            pendingUi != null -> "CONFIRM"
+            resp.steps.any { it.status == StepExecutionState.SUCCESS } || androidResults.isNotEmpty() -> "SUCCESS"
+            resp.steps.any { it.status == StepExecutionState.FAILED || it.status == StepExecutionState.BLOCKED } -> "FAILED"
+            else -> resp.brainMode.name
+        }
+
+        val entry = ChatEntry(
+            id = UUID.randomUUID().toString(),
+            isUser = false,
+            text = combinedText,
+            timestampLabel = "Now",
+            statusBadge = badge,
+        )
+        _uiState.update { state ->
+            state.copy(
+                assistantMode = AssistantMode.IDLE,
+                chatEntries = state.chatEntries + entry,
+                pendingConfirmation = pendingUi,
+            )
+        }
+        if (speakReply) {
+            speakWithSelectedBackend(combinedText, client, creds)
+        }
+    }
+
+    private fun handleLocalPlan(userEntry: ChatEntry?, rawText: String, speakReply: Boolean) {
         val plan = localPlanner.plan(
-            rawText = text,
+            rawText = rawText,
             conversationId = conversationId,
             sourceDevice = TargetDevice.ANDROID,
         )
@@ -321,7 +616,7 @@ class JarvisMainViewModel(
                 state.copy(
                     draftInput = "",
                     assistantMode = AssistantMode.THINKING,
-                    chatEntries = state.chatEntries + userEntry,
+                    chatEntries = if (userEntry != null) state.chatEntries + userEntry else state.chatEntries,
                 )
             }
             viewModelScope.launch {
@@ -397,7 +692,7 @@ class JarvisMainViewModel(
             state.copy(
                 draftInput = "",
                 assistantMode = AssistantMode.IDLE,
-                chatEntries = state.chatEntries + userEntry + assistantEntry,
+                chatEntries = if (userEntry != null) state.chatEntries + userEntry + assistantEntry else state.chatEntries + assistantEntry,
                 pendingConfirmation = sensitiveConfirmation,
             )
         }
@@ -406,10 +701,62 @@ class JarvisMainViewModel(
         }
     }
 
+    private suspend fun speakWithSelectedBackend(
+        text: String,
+        client: CompanionClient,
+        creds: CompanionCredentials,
+    ) {
+        val backend = _uiState.value.selectedTtsBackend
+        if (backend != TtsBackend.ANDROID_TTS) {
+            val backendChoice = if (backend == TtsBackend.GEMINI_ONLINE) "gemini_online" else "piper_offline"
+            val remoteAudio = client.synthesizeTts(creds, text, backendChoice).getOrNull()
+            val bytes = remoteAudio?.audioBytes
+            if (remoteAudio?.success == true && bytes != null && voiceBridge?.playRemoteAudio(bytes) == true) {
+                return
+            }
+        }
+        voiceBridge?.speak(text, backend)
+    }
+
     fun resolveConfirmation(approved: Boolean) {
         val pending = _uiState.value.pendingConfirmation ?: return
         val step = pendingStepForConfirmation
         pendingStepForConfirmation = null
+
+        val client = companionClient
+        val creds = activeCredentials
+        if (_uiState.value.pcPaired && client != null && creds != null) {
+            _uiState.update { it.copy(pendingConfirmation = null, assistantMode = AssistantMode.THINKING) }
+            viewModelScope.launch {
+                if (approved) {
+                    executeViaCompanion(
+                        client = client,
+                        creds = creds,
+                        request = AssistantQueryRequest(
+                            text = "yes",
+                            conversationId = conversationId,
+                            sourceDevice = TargetDevice.ANDROID,
+                            confirmedStepIds = listOf(pending.id),
+                        ),
+                        speakReply = false,
+                        fallbackRawText = null,
+                    )
+                } else {
+                    executeViaCompanion(
+                        client = client,
+                        creds = creds,
+                        request = AssistantQueryRequest(
+                            text = "cancel",
+                            conversationId = conversationId,
+                            sourceDevice = TargetDevice.ANDROID,
+                        ),
+                        speakReply = false,
+                        fallbackRawText = null,
+                    )
+                }
+            }
+            return
+        }
 
         val executor = androidExecutor
         if (approved && executor != null && pending.targetDevice == "android") {

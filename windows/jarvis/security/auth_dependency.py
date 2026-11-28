@@ -29,18 +29,39 @@ class RequestAuthenticator:
         x_jarvis_nonce: str | None = Header(default=None, alias="X-Jarvis-Nonce"),
         x_jarvis_signature: str | None = Header(default=None, alias="X-Jarvis-Signature"),
     ) -> PairedDevice:
-        if not all([x_jarvis_device_id, x_jarvis_timestamp, x_jarvis_nonce, x_jarvis_signature]):
+        body = await request.body()
+        return self.verify_parts(
+            method=request.method,
+            path=request.url.path,
+            body=body,
+            device_id=x_jarvis_device_id,
+            timestamp=x_jarvis_timestamp,
+            nonce=x_jarvis_nonce,
+            signature=x_jarvis_signature,
+        )
+
+    def verify_parts(
+        self,
+        method: str,
+        path: str,
+        body: bytes,
+        device_id: str | None,
+        timestamp: str | None,
+        nonce: str | None,
+        signature: str | None,
+    ) -> PairedDevice:
+        if not all([device_id, timestamp, nonce, signature]):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Missing JARVIS authentication headers",
             )
 
-        assert x_jarvis_device_id is not None
-        assert x_jarvis_timestamp is not None
-        assert x_jarvis_nonce is not None
-        assert x_jarvis_signature is not None
+        assert device_id is not None
+        assert timestamp is not None
+        assert nonce is not None
+        assert signature is not None
 
-        device = self._device_store.get(x_jarvis_device_id)
+        device = self._device_store.get(device_id)
         if device is None or device.revoked:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -48,7 +69,7 @@ class RequestAuthenticator:
             )
 
         try:
-            ts = int(x_jarvis_timestamp)
+            ts = int(timestamp)
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -62,22 +83,21 @@ class RequestAuthenticator:
                 detail="Request timestamp outside allowed clock skew window",
             )
 
-        body = await request.body()
         expected_sig = sign_request(
             secret=device.shared_secret.encode("utf-8"),
-            method=request.method,
-            path=request.url.path,
-            timestamp=x_jarvis_timestamp,
-            nonce=x_jarvis_nonce,
+            method=method,
+            path=path,
+            timestamp=timestamp,
+            nonce=nonce,
             body=body,
         )
-        if not hmac.compare_digest(expected_sig, x_jarvis_signature.lower()):
+        if not hmac.compare_digest(expected_sig, signature.lower()):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid request signature",
             )
 
-        nonce_key = f"{device.device_id}:{x_jarvis_nonce}"
+        nonce_key = f"{device.device_id}:{nonce}"
         if not self._nonce_cache.check_and_record(nonce_key, now=now):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,

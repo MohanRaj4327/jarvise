@@ -9,6 +9,6 @@
 | Phase 5 | Speech recognition, wake word and TTS | Completed |
 | Phase 6 | Android phone-control features | Completed |
 | Phase 7 | Windows PC-control features | Completed |
-| Phase 8 | Secure Android-to-Windows connection | In Progress |
-| Phase 9 | Multi-device commands and automation | Pending |
+| Phase 8 | Secure Android-to-Windows connection | Completed |
+| Phase 9 | Multi-device commands and automation | In Progress |
 | Phase 10 | Advanced assistant memory, reliability, security and optimization | Pending |
