@@ -17,6 +17,9 @@ from jarvis.core.contracts import (
     PairingCompleteResponse,
     PairingInitRequest,
     PairingInitResponse,
+    TtsRequest,
+    TtsResponse,
+    VoiceStatusResponse,
 )
 from jarvis.security.device_store import PairedDevice
 
@@ -186,6 +189,23 @@ def create_v1_router() -> APIRouter:
     ) -> list[AuditEntry]:
         dispatcher = request.app.state.dispatcher
         return dispatcher.recent_audit()
+
+    @router.get("/voice/status", response_model=VoiceStatusResponse)
+    def get_voice_status(
+        request: Request,
+        _: PairedDevice = Depends(require_auth),
+    ) -> VoiceStatusResponse:
+        synth = request.app.state.voice_synthesizer
+        return synth.status()
+
+    @router.post("/voice/tts", response_model=TtsResponse)
+    def synthesize_tts(
+        payload: TtsRequest,
+        request: Request,
+        _: PairedDevice = Depends(require_auth),
+    ) -> TtsResponse:
+        synth = request.app.state.voice_synthesizer
+        return synth.synthesize(payload)
 
     return router
 

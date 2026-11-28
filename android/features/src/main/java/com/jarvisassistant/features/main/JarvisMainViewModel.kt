@@ -16,13 +16,55 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.UUID
 
+interface VoiceBridge {
+    fun hasMicrophonePermission(): Boolean
+    fun requestMicrophonePermission()
+    fun startDictation()
+    fun stopDictation()
+    fun startWakeWordService()
+    fun stopWakeWordService()
+    fun speak(text: String, backend: TtsBackend)
+}
+
 class JarvisMainViewModel(
     private val localPlanner: LocalIntentPlanner = LocalIntentPlanner(),
 ) : ViewModel() {
 
+    private var voiceBridge: VoiceBridge? = null
+    private var pendingVoiceAfterPermission = false
+    private var pendingWakeAfterPermission = false
     private val conversationId: String = "conv-${UUID.randomUUID().toString().take(12)}"
     private val _uiState = MutableStateFlow(JarvisUiState())
     val uiState: StateFlow<JarvisUiState> = _uiState.asStateFlow()
+
+    fun attachVoiceBridge(bridge: VoiceBridge) {
+        voiceBridge = bridge
+        updatePermissionStatus("Microphone", bridge.hasMicrophonePermission())
+    }
+
+    fun detachVoiceBridge() {
+        voiceBridge = null
+    }
+
+    fun updatePermissionStatus(name: String, granted: Boolean) {
+        _uiState.update { state ->
+            state.copy(
+                permissions = state.permissions.map { perm ->
+                    if (perm.name == name) perm.copy(granted = granted) else perm
+                },
+            )
+        }
+        if (name == "Microphone" && granted) {
+            if (pendingVoiceAfterPermission) {
+                pendingVoiceAfterPermission = false
+                toggleVoiceListening()
+            }
+            if (pendingWakeAfterPermission) {
+                pendingWakeAfterPermission = false
+                toggleWakeWord(true)
+            }
+        }
+    }
 
     fun navigateTo(destination: JarvisDestination) {
         _uiState.update { it.copy(currentDestination = destination.route) }
@@ -33,10 +75,20 @@ class JarvisMainViewModel(
     }
 
     fun toggleVoiceListening() {
+        val bridge = voiceBridge
+        if (bridge != null && _uiState.value.assistantMode != AssistantMode.LISTENING && !bridge.hasMicrophonePermission()) {
+            pendingVoiceAfterPermission = true
+            bridge.requestMicrophonePermission()
+            _uiState.update { it.copy(statusHeadline = "Microphone permission required for voice input") }
+            return
+        }
+
+        var startedListening = false
         _uiState.update { state ->
             val nextMode = if (state.assistantMode == AssistantMode.LISTENING) {
                 AssistantMode.IDLE
             } else {
+                startedListening = true
                 AssistantMode.LISTENING
             }
             val headline = if (nextMode == AssistantMode.LISTENING) {
@@ -46,13 +98,69 @@ class JarvisMainViewModel(
             }
             state.copy(assistantMode = nextMode, statusHeadline = headline)
         }
+        if (startedListening) {
+            bridge?.startDictation()
+        } else {
+            bridge?.stopDictation()
+        }
     }
 
     fun toggleWakeWord(enabled: Boolean) {
+        val bridge = voiceBridge
+        if (enabled && bridge != null && !bridge.hasMicrophonePermission()) {
+            pendingWakeAfterPermission = true
+            bridge.requestMicrophonePermission()
+            _uiState.update { it.copy(statusHeadline = "Microphone permission required for wake word") }
+            return
+        }
+
         _uiState.update {
             it.copy(
                 wakeWordEnabled = enabled,
                 statusHeadline = if (enabled) "Wake-word '${it.wakeWordPhrase}' armed" else "Wake-word disarmed",
+            )
+        }
+        if (enabled) {
+            bridge?.startWakeWordService()
+        } else {
+            bridge?.stopWakeWordService()
+        }
+    }
+
+    fun onSpeechTranscript(transcript: String, isFinal: Boolean) {
+        if (!isFinal) {
+            _uiState.update { it.copy(draftInput = transcript, statusHeadline = "Hearing: \"$transcript\"") }
+            return
+        }
+        _uiState.update { it.copy(assistantMode = AssistantMode.THINKING, statusHeadline = "Processing command...") }
+        submitQuery(transcript, speakReply = true)
+    }
+
+    fun onWakeWordDetected(trailingCommand: String?) {
+        if (!trailingCommand.isNullOrBlank()) {
+            submitQuery(trailingCommand, speakReply = true)
+        } else {
+            _uiState.update {
+                it.copy(assistantMode = AssistantMode.LISTENING, statusHeadline = "Wake word detected — listening...")
+            }
+            voiceBridge?.startDictation()
+        }
+    }
+
+    fun onVoiceError(message: String) {
+        _uiState.update {
+            it.copy(
+                assistantMode = AssistantMode.ERROR,
+                statusHeadline = message,
+            )
+        }
+    }
+
+    fun onSpeakingChanged(speaking: Boolean) {
+        _uiState.update { state ->
+            state.copy(
+                assistantMode = if (speaking) AssistantMode.SPEAKING else AssistantMode.IDLE,
+                statusHeadline = if (speaking) "Speaking response..." else "Systems Nominal",
             )
         }
     }
@@ -98,7 +206,7 @@ class JarvisMainViewModel(
         }
     }
 
-    fun submitQuery(rawText: String = _uiState.value.draftInput) {
+    fun submitQuery(rawText: String = _uiState.value.draftInput, speakReply: Boolean = false) {
         val text = rawText.trim()
         if (text.isEmpty()) return
 
@@ -157,9 +265,13 @@ class JarvisMainViewModel(
         _uiState.update { state ->
             state.copy(
                 draftInput = "",
+                assistantMode = AssistantMode.IDLE,
                 chatEntries = state.chatEntries + userEntry + assistantEntry,
                 pendingConfirmation = sensitiveConfirmation,
             )
+        }
+        if (speakReply) {
+            voiceBridge?.speak(replyText, _uiState.value.selectedTtsBackend)
         }
     }
 

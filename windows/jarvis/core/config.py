@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     gemini_api_key: str = Field(default="", alias="GEMINI_API_KEY")
     gemini_model: str = Field(default="gemini-4-hydrogen", alias="JARVIS_GEMINI_MODEL")
     gemini_tts_model: str = Field(default="gemini-3.8-flash-tts", alias="JARVIS_GEMINI_TTS_MODEL")
+    gemini_tts_voice: str = Field(default="Kore", alias="JARVIS_GEMINI_TTS_VOICE")
+    piper_executable: str = Field(default="", alias="JARVIS_PIPER_BIN")
+    piper_model_path: str = Field(default="", alias="JARVIS_PIPER_MODEL")
 
     data_dir: Path = Field(default=Path(".jarvis_data"), alias="JARVIS_DATA_DIR")
     max_clock_skew_seconds: int = 60

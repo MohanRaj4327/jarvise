@@ -16,7 +16,8 @@ Base path: `/api/v1`
 - `POST /api/v1/commands/execute` — Direct typed execution of an allowlisted Windows action.
 - `GET /api/v1/system/info` — Authenticated system metrics & capabilities.
 - `GET /api/v1/audit/logs` — Authenticated recent command audit trail (redacted).
-- `POST /api/v1/voice/tts` — Synthesizes speech via Gemini TTS (online) or Piper TTS (offline).
+- `GET /api/v1/voice/status` — Authenticated availability check for Gemini TTS (`gemini-3.8-flash-tts`) and Piper offline TTS.
+- `POST /api/v1/voice/tts` — Synthesizes speech via Gemini TTS (online) or Piper TTS (offline), signaling `fallback_to_client_tts` when Android `TextToSpeech` should speak locally.
 - `WS /api/v1/ws/events` — Authenticated real-time status & bidirectional notification channel.
 
 See `shared/api-contracts/v1/contracts.json` for JSON schemas.

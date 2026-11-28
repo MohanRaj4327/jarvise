@@ -14,6 +14,7 @@ from jarvis.security.auth_dependency import RequestAuthenticator
 from jarvis.security.device_store import DeviceStore
 from jarvis.security.hmac_auth import NonceCache
 from jarvis.security.pairing import PairingManager
+from jarvis.voice.tts_service import VoiceSynthesizer
 
 
 def create_app(
@@ -45,6 +46,15 @@ def create_app(
         conversation_store=conversation_store,
         dispatcher=dispatcher,
     )
+    voice_synthesizer = VoiceSynthesizer(
+        gemini_api_key=cfg.gemini_api_key,
+        gemini_tts_model=cfg.gemini_tts_model,
+        default_voice=cfg.gemini_tts_voice,
+        piper_executable=cfg.piper_executable,
+        piper_model_path=cfg.piper_model_path,
+        genai_client=genai_client,
+        logger=logger,
+    )
 
     app = FastAPI(
         title=cfg.app_name,
@@ -62,6 +72,7 @@ def create_app(
     app.state.conversation_store = conversation_store
     app.state.planner = planner
     app.state.orchestrator = orchestrator
+    app.state.voice_synthesizer = voice_synthesizer
 
     app.include_router(create_v1_router())
     return app

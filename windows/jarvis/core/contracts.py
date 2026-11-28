@@ -155,3 +155,32 @@ class ConversationHistoryResponse(BaseModel):
     conversation_id: str
     turns: list[ConversationTurn] = Field(default_factory=list)
     pending_confirmations: list[PendingConfirmationItem] = Field(default_factory=list)
+
+
+class TtsBackendChoice(str, Enum):
+    AUTO = "auto"
+    GEMINI_ONLINE = "gemini_online"
+    PIPER_OFFLINE = "piper_offline"
+
+
+class TtsRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+    backend: TtsBackendChoice = TtsBackendChoice.AUTO
+    voice_name: str | None = None
+
+
+class TtsResponse(BaseModel):
+    success: bool
+    backend_used: str
+    mime_type: str = "audio/wav"
+    audio_base64: str | None = None
+    fallback_to_client_tts: bool = False
+    detail: str = ""
+
+
+class VoiceStatusResponse(BaseModel):
+    gemini_tts_configured: bool
+    gemini_tts_model: str
+    piper_configured: bool
+    piper_ready: bool
+    default_voice: str
