@@ -1,38 +1,154 @@
-"""Version 1 API router."""
+"""Version 1 API router with pairing, HMAC auth, telemetry, and command execution."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from jarvis.actions.registry import SUPPORTED_WINDOWS_ACTIONS
-from jarvis.core.config import Settings, get_settings
-from jarvis.core.contracts import HealthResponse
-
-router = APIRouter(prefix="/api/v1", tags=["v1"])
-
-
-@router.get("/health", response_model=HealthResponse)
-def health_check(settings: Settings = Depends(get_settings)) -> HealthResponse:
-    """Return service health without exposing host secrets."""
-    return HealthResponse(
-        status="ok",
-        service=settings.app_name,
-        version=settings.app_version,
-        api_version=settings.api_version,
-        gemini_configured=bool(settings.gemini_api_key.strip()),
-    )
+from jarvis.actions.system_info import collect_system_info
+from jarvis.core.contracts import (
+    AuditEntry,
+    CommandRequest,
+    CommandResult,
+    HealthResponse,
+    PairedDeviceSummary,
+    PairingCompleteRequest,
+    PairingCompleteResponse,
+    PairingInitRequest,
+    PairingInitResponse,
+)
+from jarvis.security.device_store import PairedDevice
 
 
-@router.get("/capabilities")
-def list_capabilities() -> dict[str, object]:
-    """Return supported Windows allowlisted action specs."""
-    return {
-        "api_version": "v1",
-        "device": "windows",
-        "actions": [
-            {
-                "name": spec.name,
-                "description": spec.description,
-                "requires_confirmation": spec.requires_confirmation,
-            }
-            for spec in SUPPORTED_WINDOWS_ACTIONS
-        ],
-    }
+def create_v1_router() -> APIRouter:
+    """Create the /api/v1 router bound to app state dependencies."""
+    router = APIRouter(prefix="/api/v1", tags=["v1"])
+
+    async def require_auth(
+        request: Request,
+    ) -> PairedDevice:
+        authenticator = request.app.state.authenticator
+        return await authenticator.verify(
+            request=request,
+            x_jarvis_device_id=request.headers.get("X-Jarvis-Device-Id"),
+            x_jarvis_timestamp=request.headers.get("X-Jarvis-Timestamp"),
+            x_jarvis_nonce=request.headers.get("X-Jarvis-Nonce"),
+            x_jarvis_signature=request.headers.get("X-Jarvis-Signature"),
+        )
+
+    @router.get("/health", response_model=HealthResponse)
+    def health_check(request: Request) -> HealthResponse:
+        settings = request.app.state.settings
+        store = request.app.state.device_store
+        return HealthResponse(
+            status="ok",
+            service=settings.app_name,
+            version=settings.app_version,
+            api_version=settings.api_version,
+            gemini_configured=bool(settings.gemini_api_key.strip()),
+            paired_devices_count=store.active_count(),
+        )
+
+    @router.get("/capabilities")
+    def list_capabilities() -> dict[str, object]:
+        return {
+            "api_version": "v1",
+            "device": "windows",
+            "actions": [
+                {
+                    "name": spec.name,
+                    "description": spec.description,
+                    "requires_confirmation": spec.requires_confirmation,
+                }
+                for spec in SUPPORTED_WINDOWS_ACTIONS
+            ],
+        }
+
+    @router.post("/pair/init", response_model=PairingInitResponse)
+    def pair_init(payload: PairingInitRequest, request: Request) -> PairingInitResponse:
+        pairing = request.app.state.pairing_manager
+        logger = request.app.state.logger
+        session = pairing.create_session(client_name=payload.client_name)
+        # Display PIN locally on host console for user entry; never return PIN in HTTP payload.
+        logger.info("JARVIS pairing initiated for '%s' (id=%s)", payload.client_name, session.pairing_id)
+        print(f"\n[JARVIS PAIRING] Enter this 6-digit PIN on '{payload.client_name}': {session.pin}\n")
+        return PairingInitResponse(
+            pairing_id=session.pairing_id,
+            challenge=session.challenge,
+            expires_at=session.expires_at,
+            pin_required=True,
+        )
+
+    @router.post("/pair/complete", response_model=PairingCompleteResponse)
+    def pair_complete(payload: PairingCompleteRequest, request: Request) -> PairingCompleteResponse:
+        pairing = request.app.state.pairing_manager
+        try:
+            device = pairing.complete_session(
+                pairing_id=payload.pairing_id,
+                device_id=payload.device_id,
+                device_name=payload.device_name,
+                pin=payload.pin,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+        return PairingCompleteResponse(
+            paired=True,
+            device_id=device.device_id,
+            device_name=device.device_name,
+            shared_secret=device.shared_secret,
+        )
+
+    @router.get("/devices", response_model=list[PairedDeviceSummary])
+    def list_devices(
+        request: Request,
+        _: PairedDevice = Depends(require_auth),
+    ) -> list[PairedDeviceSummary]:
+        store = request.app.state.device_store
+        return [
+            PairedDeviceSummary(
+                device_id=d.device_id,
+                device_name=d.device_name,
+                paired_at=d.paired_at,
+                last_seen_at=d.last_seen_at,
+                revoked=d.revoked,
+            )
+            for d in store.list_all()
+        ]
+
+    @router.delete("/devices/{device_id}")
+    def revoke_device(
+        device_id: str,
+        request: Request,
+        _: PairedDevice = Depends(require_auth),
+    ) -> dict[str, object]:
+        store = request.app.state.device_store
+        if not store.revoke(device_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found")
+        return {"revoked": True, "device_id": device_id}
+
+    @router.get("/system/info")
+    def get_system_info(_: PairedDevice = Depends(require_auth)) -> dict[str, object]:
+        return {"status": "ok", "telemetry": collect_system_info()}
+
+    @router.post("/commands/execute", response_model=CommandResult)
+    def execute_command(
+        payload: CommandRequest,
+        request: Request,
+        device: PairedDevice = Depends(require_auth),
+    ) -> CommandResult:
+        dispatcher = request.app.state.dispatcher
+        return dispatcher.execute(payload, device_id=device.device_id)
+
+    @router.get("/audit/logs", response_model=list[AuditEntry])
+    def get_audit_logs(
+        request: Request,
+        _: PairedDevice = Depends(require_auth),
+    ) -> list[AuditEntry]:
+        dispatcher = request.app.state.dispatcher
+        return dispatcher.recent_audit()
+
+    return router
+
+
+router = create_v1_router()

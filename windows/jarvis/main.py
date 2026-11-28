@@ -3,20 +3,45 @@
 import uvicorn
 from fastapi import FastAPI
 
-from jarvis.api.v1 import router as v1_router
-from jarvis.core.config import get_settings
+from jarvis.actions.dispatcher import ActionDispatcher
+from jarvis.api.v1 import create_v1_router
+from jarvis.core.config import Settings, get_settings
+from jarvis.core.logging_config import configure_logging
+from jarvis.security.auth_dependency import RequestAuthenticator
+from jarvis.security.device_store import DeviceStore
+from jarvis.security.hmac_auth import NonceCache
+from jarvis.security.pairing import PairingManager
 
 
-def create_app() -> FastAPI:
-    """Build and configure the FastAPI instance."""
-    settings = get_settings()
+def create_app(settings: Settings | None = None, use_dpapi: bool = True) -> FastAPI:
+    """Build and configure the FastAPI instance with wired state dependencies."""
+    cfg = settings or get_settings()
+    logger = configure_logging()
+    device_store = DeviceStore(data_dir=cfg.data_dir, use_dpapi=use_dpapi)
+    nonce_cache = NonceCache(ttl_seconds=cfg.nonce_ttl_seconds)
+    pairing_manager = PairingManager(device_store=device_store)
+    authenticator = RequestAuthenticator(
+        device_store=device_store,
+        nonce_cache=nonce_cache,
+        max_clock_skew_seconds=cfg.max_clock_skew_seconds,
+    )
+    dispatcher = ActionDispatcher()
+
     app = FastAPI(
-        title=settings.app_name,
-        version=settings.app_version,
+        title=cfg.app_name,
+        version=cfg.app_version,
         docs_url="/docs",
         redoc_url=None,
     )
-    app.include_router(v1_router)
+    app.state.settings = cfg
+    app.state.logger = logger
+    app.state.device_store = device_store
+    app.state.nonce_cache = nonce_cache
+    app.state.pairing_manager = pairing_manager
+    app.state.authenticator = authenticator
+    app.state.dispatcher = dispatcher
+
+    app.include_router(create_v1_router())
     return app
 
 

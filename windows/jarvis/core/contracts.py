@@ -44,3 +44,47 @@ class HealthResponse(BaseModel):
     version: str
     api_version: str
     gemini_configured: bool
+    paired_devices_count: int = 0
+
+
+class PairingInitRequest(BaseModel):
+    client_name: str = "Android Device"
+
+
+class PairingInitResponse(BaseModel):
+    pairing_id: str
+    challenge: str
+    expires_at: int
+    pin_required: bool = True
+
+
+class PairingCompleteRequest(BaseModel):
+    pairing_id: str
+    device_id: str
+    device_name: str
+    pin: str
+    client_public_hint: str = ""
+
+
+class PairingCompleteResponse(BaseModel):
+    paired: bool
+    device_id: str
+    device_name: str
+    shared_secret: str
+    api_version: str = "v1"
+
+
+class PairedDeviceSummary(BaseModel):
+    device_id: str
+    device_name: str
+    paired_at: int
+    last_seen_at: int | None = None
+    revoked: bool = False
+
+
+class AuditEntry(BaseModel):
+    timestamp: int
+    device_id: str
+    action: str
+    status: ExecutionStatus
+    summary: str
