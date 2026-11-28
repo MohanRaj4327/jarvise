@@ -18,6 +18,7 @@ from jarvis.security.device_store import DeviceStore
 from jarvis.security.hmac_auth import NonceCache
 from jarvis.security.pairing import PairingManager
 from jarvis.security.rate_limit import SlidingWindowRateLimiter
+from jarvis.security.tls import cert_sha256_fingerprint
 from jarvis.voice.tts_service import VoiceSynthesizer
 
 
@@ -94,12 +95,26 @@ app = create_app()
 
 
 def main() -> None:
-    """Run Uvicorn bound to configured host (127.0.0.1 by default)."""
+    """Run Uvicorn bound to configured host (127.0.0.1 by default) with optional TLS."""
     settings = get_settings()
+    cert = settings.tls_cert_path.strip()
+    key = settings.tls_key_path.strip()
+    use_tls = bool(cert and key)
+    scheme = "https" if use_tls else "http"
+    gemini_state = "CONFIGURED" if settings.gemini_api_key.strip() else "NOT SET (offline fallback mode)"
+    print(f"[JARVIS] Starting Windows Companion at {scheme}://{settings.host}:{settings.port}")
+    print(f"[JARVIS] Gemini API key: {gemini_state}")
+    if use_tls:
+        from pathlib import Path
+
+        fp = cert_sha256_fingerprint(Path(cert))
+        print(f"[JARVIS] TLS SHA-256 Fingerprint (pin in Android Devices tab): {fp}")
     uvicorn.run(
         "jarvis.main:app",
         host=settings.host,
         port=settings.port,
+        ssl_certfile=cert if use_tls else None,
+        ssl_keyfile=key if use_tls else None,
         reload=False,
     )
 

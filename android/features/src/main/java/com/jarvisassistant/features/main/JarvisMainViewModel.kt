@@ -50,6 +50,11 @@ interface CredentialStorageBridge {
     fun clearCredentials()
 }
 
+interface WebSocketBridge {
+    fun connect(credentials: CompanionCredentials)
+    fun disconnect()
+}
+
 interface ConversationStorageBridge {
     fun loadConversationId(): String?
     fun saveConversationId(id: String)
@@ -67,6 +72,7 @@ class JarvisMainViewModel(
     private var companionClient: CompanionClient? = null
     private var credentialStorage: CredentialStorageBridge? = null
     private var conversationStorage: ConversationStorageBridge? = null
+    private var webSocketBridge: WebSocketBridge? = null
     private var activeCredentials: CompanionCredentials? = null
 
     private var pendingStepForConfirmation: PlannedStep? = null
@@ -115,16 +121,23 @@ class JarvisMainViewModel(
         }
     }
 
-    fun attachCompanionBridge(client: CompanionClient, storage: CredentialStorageBridge) {
+    fun attachCompanionBridge(
+        client: CompanionClient,
+        storage: CredentialStorageBridge,
+        wsBridge: WebSocketBridge? = null,
+    ) {
         companionClient = client
         credentialStorage = storage
+        webSocketBridge = wsBridge
         val saved = storage.loadCredentials()
         if (saved != null) {
             activeCredentials = saved
+            client.setPinnedCertificateSha256(saved.pinnedCertSha256)
             _uiState.update {
                 it.copy(
                     pcPaired = true,
                     pcEndpointUrl = saved.baseUrl,
+                    pinnedCertSha256 = saved.pinnedCertSha256.orEmpty(),
                     connectionTransport = if (saved.baseUrl.contains("127.0.0.1") || saved.baseUrl.contains("localhost")) {
                         ConnectionTransport.USB_ADB
                     } else {
@@ -133,8 +146,13 @@ class JarvisMainViewModel(
                     pairingStatusMessage = "Loaded encrypted pairing credentials for ${saved.deviceId}.",
                 )
             }
+            wsBridge?.connect(saved)
             checkPcConnection()
         }
+    }
+
+    fun onWebSocketStateChanged(connected: Boolean, detail: String) {
+        _uiState.update { it.copy(wsConnected = connected, statusHeadline = detail) }
     }
 
     fun refreshBatteryTelemetry() {
@@ -186,12 +204,36 @@ class JarvisMainViewModel(
         _uiState.update { it.copy(pairingPinInput = pin.filter { ch -> ch.isDigit() }.take(6)) }
     }
 
+    fun updatePinnedCertSha256(sha256: String) {
+        val cleaned = sha256.trim().replace(":", "").lowercase().take(64)
+        _uiState.update { it.copy(pinnedCertSha256 = cleaned) }
+        companionClient?.setPinnedCertificateSha256(cleaned.ifBlank { null })
+    }
+
+    fun runConnectionDiagnostics() {
+        val client = companionClient ?: return
+        val baseUrl = _uiState.value.pcEndpointUrl.trim()
+        val pin = _uiState.value.pinnedCertSha256.ifBlank { null }
+        _uiState.update { it.copy(diagnosticsReport = "Running diagnostics against $baseUrl...") }
+        viewModelScope.launch {
+            val report = client.diagnoseConnection(baseUrl, activeCredentials, pin)
+            _uiState.update {
+                it.copy(
+                    diagnosticsReport = report.summary,
+                    pairingStatusMessage = report.failureReason ?: report.summary,
+                )
+            }
+        }
+    }
+
     fun startPairing() {
         val client = companionClient ?: return
         val baseUrl = _uiState.value.pcEndpointUrl.trim()
+        val pin = _uiState.value.pinnedCertSha256.ifBlank { null }
+        client.setPinnedCertificateSha256(pin)
         _uiState.update { it.copy(pairingStatusMessage = "Contacting Windows companion at $baseUrl...") }
         viewModelScope.launch {
-            client.initiatePairing(baseUrl, "JARVIS Android")
+            client.initiatePairing(baseUrl, "Lava / Android JARVIS")
                 .onSuccess { init ->
                     _uiState.update {
                         it.copy(
@@ -224,8 +266,11 @@ class JarvisMainViewModel(
         viewModelScope.launch {
             client.completePairing(baseUrl, pairingId, deviceId, "JARVIS Android", pin)
                 .onSuccess { creds ->
-                    storage.saveCredentials(creds)
-                    activeCredentials = creds
+                    val savedCreds = creds.copy(
+                        pinnedCertSha256 = _uiState.value.pinnedCertSha256.ifBlank { creds.pinnedCertSha256 }
+                    )
+                    storage.saveCredentials(savedCreds)
+                    activeCredentials = savedCreds
                     _uiState.update {
                         it.copy(
                             pcPaired = true,
@@ -240,6 +285,7 @@ class JarvisMainViewModel(
                             pairingStatusMessage = "Paired securely with HMAC-SHA256.",
                         )
                     }
+                    webSocketBridge?.connect(savedCreds)
                     checkPcConnection()
                 }
                 .onFailure { err ->
@@ -287,14 +333,17 @@ class JarvisMainViewModel(
     }
 
     fun disconnectAndForgetPc() {
+        webSocketBridge?.disconnect()
         credentialStorage?.clearCredentials()
         activeCredentials = null
         _uiState.update {
             it.copy(
                 pcPaired = false,
+                wsConnected = false,
                 pairingId = null,
                 pairingPinInput = "",
                 pcTelemetrySummary = null,
+                diagnosticsReport = null,
                 connectionTransport = ConnectionTransport.DISCONNECTED,
                 statusHeadline = "PC Companion Unpaired",
                 pairingStatusMessage = "Credentials cleared from Android Keystore.",

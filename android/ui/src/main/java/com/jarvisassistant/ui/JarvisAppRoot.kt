@@ -144,11 +144,13 @@ fun JarvisAppRoot(viewModel: JarvisMainViewModel) {
                 DevicesScreen(
                     state = state,
                     onEndpointChange = viewModel::updatePcEndpointUrl,
+                    onPinnedCertChange = viewModel::updatePinnedCertSha256,
                     onSelectTransport = viewModel::updateTransportStatus,
                     onStartPairing = viewModel::startPairing,
                     onPinChange = viewModel::updatePairingPinInput,
                     onCompletePairing = viewModel::completePairing,
                     onCheckConnection = viewModel::checkPcConnection,
+                    onRunDiagnostics = viewModel::runConnectionDiagnostics,
                     onDisconnectPc = viewModel::disconnectAndForgetPc,
                     onDispatchCommand = { cmd ->
                         viewModel.submitQuery(cmd)

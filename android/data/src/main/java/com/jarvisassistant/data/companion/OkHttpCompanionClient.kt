@@ -9,6 +9,7 @@ import com.jarvisassistant.domain.ai.StepExecutionState
 import com.jarvisassistant.domain.companion.CompanionClient
 import com.jarvisassistant.domain.companion.CompanionCredentials
 import com.jarvisassistant.domain.companion.CompanionHealthStatus
+import com.jarvisassistant.domain.companion.ConnectionDiagnosticsReport
 import com.jarvisassistant.domain.companion.CrossDeviceRoutineResult
 import com.jarvisassistant.domain.companion.PairingInitResult
 import com.jarvisassistant.domain.companion.RemoteTtsAudio
@@ -26,23 +27,90 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.net.UnknownServiceException
 import java.util.Base64
 import java.util.UUID
-import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
 
 /**
  * Production OkHttp client communicating with the JARVIS 2.0 Windows companion over /api/v1
- * using HMAC-SHA256 + timestamp + single-use nonce anti-replay headers.
+ * using HMAC-SHA256 + anti-replay headers and optional leaf-certificate SHA-256 pinning.
  */
 class OkHttpCompanionClient(
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .build(),
+    private val customClient: OkHttpClient? = null,
 ) : CompanionClient {
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    @Volatile
+    private var pinnedSha256: String? = null
+    @Volatile
+    private var activeClient: OkHttpClient = customClient ?: TlsPinningFactory.buildClient(null)
+
+    override fun setPinnedCertificateSha256(sha256: String?) {
+        pinnedSha256 = TlsPinningFactory.normalizeSha256(sha256)
+        if (customClient == null) {
+            activeClient = TlsPinningFactory.buildClient(pinnedSha256)
+        }
+    }
+
+    override suspend fun diagnoseConnection(
+        baseUrl: String,
+        credentials: CompanionCredentials?,
+        pinnedCertSha256: String?,
+    ): ConnectionDiagnosticsReport {
+        val normalized = normalizeUrl(baseUrl)
+        setPinnedCertificateSha256(pinnedCertSha256 ?: credentials?.pinnedCertSha256)
+
+        val health = checkHealth(normalized)
+        if (health.isFailure) {
+            val reason = health.exceptionOrNull()?.message ?: "Unable to reach $normalized"
+            return ConnectionDiagnosticsReport(
+                reachable = false,
+                healthOk = false,
+                authOk = false,
+                geminiConfigured = false,
+                summary = "PC unreachable at $normalized: $reason",
+                failureReason = reason,
+            )
+        }
+        val h = health.getOrThrow()
+        if (credentials == null) {
+            val gemNote = if (h.geminiConfigured) "Gemini key configured" else "Gemini key NOT set"
+            return ConnectionDiagnosticsReport(
+                reachable = true,
+                healthOk = true,
+                authOk = false,
+                geminiConfigured = h.geminiConfigured,
+                summary = "Companion reachable ($gemNote). Tap Start Pairing to exchange HMAC secret.",
+            )
+        }
+        val sys = getSystemInfo(credentials.copy(baseUrl = normalized, pinnedCertSha256 = pinnedSha256))
+        return if (sys.isSuccess) {
+            val data = sys.getOrThrow()
+            val gemNote = if (h.geminiConfigured) "Gemini active" else "Gemini offline"
+            ConnectionDiagnosticsReport(
+                reachable = true,
+                healthOk = true,
+                authOk = true,
+                geminiConfigured = h.geminiConfigured,
+                summary = "Connected to ${data["hostname"] ?: "PC"} ($gemNote, CPU ${data["cpu_percent"] ?: "?"}%).",
+            )
+        } else {
+            val reason = sys.exceptionOrNull()?.message ?: "Authentication rejected"
+            ConnectionDiagnosticsReport(
+                reachable = true,
+                healthOk = true,
+                authOk = false,
+                geminiConfigured = h.geminiConfigured,
+                summary = "Companion reachable, but HMAC auth failed: $reason",
+                failureReason = reason,
+            )
+        }
+    }
 
     override suspend fun checkHealth(baseUrl: String): Result<CompanionHealthStatus> =
         executeUnauthenticated("GET", normalizeUrl(baseUrl), "/api/v1/health", null) { body ->
@@ -90,6 +158,7 @@ class OkHttpCompanionClient(
                 deviceName = obj.getString("device_name"),
                 sharedSecret = obj.getString("shared_secret"),
                 baseUrl = normalized,
+                pinnedCertSha256 = pinnedSha256,
             )
         }
     }
@@ -243,6 +312,9 @@ class OkHttpCompanionClient(
         jsonBody: String?,
         parser: (String) -> T,
     ): Result<T> = withContext(Dispatchers.IO) {
+        if (credentials.pinnedCertSha256 != null && credentials.pinnedCertSha256 != pinnedSha256) {
+            setPinnedCertificateSha256(credentials.pinnedCertSha256)
+        }
         val rawBytes = jsonBody?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
         val ts = (System.currentTimeMillis() / 1000L).toString()
         val nonce = UUID.randomUUID().toString().replace("-", "")
@@ -272,18 +344,34 @@ class OkHttpCompanionClient(
 
     private fun <T> runRequest(request: Request, parser: (String) -> T): Result<T> {
         return try {
-            httpClient.newCall(request).execute().use { response ->
+            activeClient.newCall(request).execute().use { response ->
                 val text = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     val detail = runCatching { JSONObject(text).optString("detail") }.getOrNull()
                     val msg = if (!detail.isNullOrBlank()) detail else "HTTP ${response.code}"
-                    return Result.failure(IOException(msg))
+                    return Result.failure(IOException("Server rejected request (${response.code}): $msg"))
                 }
                 Result.success(parser(text))
             }
         } catch (exc: Exception) {
-            Result.failure(exc)
+            Result.failure(IOException(describeConnectionFailure(request.url.toString(), exc), exc))
         }
+    }
+
+    private fun describeConnectionFailure(url: String, exc: Exception): String = when (exc) {
+        is UnknownServiceException ->
+            "Plain HTTP over Wi-Fi is blocked by Android network security policy. Use USB ADB (http://127.0.0.1:8765) or LAN HTTPS (https://<pc-ip>:8765) with SHA-256 cert pinning."
+        is UnknownHostException ->
+            "Host not found for $url. Verify PC IP address and Wi-Fi connection."
+        is ConnectException ->
+            "Connection refused at $url. Confirm Windows companion is running on the interface/port and Windows Firewall allows TCP 8765 (Private profile)."
+        is SocketTimeoutException ->
+            "Timed out reaching $url. Check PC Wi-Fi, Windows Firewall, or run scripts\\adb-forward.ps1 for USB ADB."
+        is SSLHandshakeException ->
+            "TLS certificate verification failed (${exc.message}). Enter the exact SHA-256 fingerprint printed by scripts\\dev-windows-lan.ps1."
+        is SSLException ->
+            "TLS connection failed (${exc.message}). Verify the URL uses https:// when Windows TLS is enabled."
+        else -> exc.message ?: exc.javaClass.simpleName
     }
 
     private fun normalizeUrl(raw: String): String = raw.trim().trimEnd('/')

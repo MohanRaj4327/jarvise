@@ -33,11 +33,13 @@ import com.jarvisassistant.ui.theme.JarvisTextMuted
 fun DevicesScreen(
     state: JarvisUiState,
     onEndpointChange: (String) -> Unit,
+    onPinnedCertChange: (String) -> Unit,
     onSelectTransport: (ConnectionTransport, Boolean) -> Unit,
     onStartPairing: () -> Unit,
     onPinChange: (String) -> Unit,
     onCompletePairing: () -> Unit,
     onCheckConnection: () -> Unit,
+    onRunDiagnostics: () -> Unit,
     onDisconnectPc: () -> Unit,
     onDispatchCommand: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -56,15 +58,32 @@ fun DevicesScreen(
                 color = JarvisCyan,
             )
             Spacer(modifier = Modifier.height(8.dp))
-            StatusChip(
-                label = if (state.pcPaired) "PAIRED: ${state.pcDeviceName}" else "NOT PAIRED",
-                active = state.pcPaired,
-            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                StatusChip(
+                    label = if (state.pcPaired) "PAIRED: ${state.pcDeviceName}" else "NOT PAIRED",
+                    active = state.pcPaired,
+                )
+                StatusChip(
+                    label = if (state.wsConnected) "WS LIVE" else "WS OFFLINE",
+                    active = state.wsConnected,
+                )
+            }
             Spacer(modifier = Modifier.height(10.dp))
             OutlinedTextField(
                 value = state.pcEndpointUrl,
                 onValueChange = onEndpointChange,
-                label = { Text("Windows Companion URL") },
+                label = { Text("Windows Companion URL (http://127.0.0.1:8765 or https://<ip>:8765)") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = state.pinnedCertSha256,
+                onValueChange = onPinnedCertChange,
+                label = { Text("LAN TLS SHA-256 Pin (optional for Wi-Fi HTTPS)") },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
             )
@@ -78,6 +97,9 @@ fun DevicesScreen(
                 }
                 FilledTonalButton(onClick = { onSelectTransport(ConnectionTransport.LAN_WIFI, state.pcPaired) }) {
                     Text("Wi-Fi LAN")
+                }
+                FilledTonalButton(onClick = onRunDiagnostics) {
+                    Text("Diagnostics")
                 }
                 if (!state.pcPaired) {
                     FilledTonalButton(onClick = onStartPairing) {
@@ -106,8 +128,16 @@ fun DevicesScreen(
                     Text("Verify PIN & Pair")
                 }
             }
-            state.pairingStatusMessage?.let { msg ->
+            state.diagnosticsReport?.let { diag ->
                 Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Diagnostics: $diag",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = JarvisCyan,
+                )
+            }
+            state.pairingStatusMessage?.let { msg ->
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = msg,
                     style = MaterialTheme.typography.bodyMedium,

@@ -33,6 +33,7 @@ class AndroidCredentialStore(context: Context) {
             .putString(KEY_DEVICE_ID, credentials.deviceId)
             .putString(KEY_DEVICE_NAME, credentials.deviceName)
             .putString(KEY_BASE_URL, credentials.baseUrl)
+            .putString(KEY_PINNED_CERT, credentials.pinnedCertSha256)
             .putString(KEY_ENCRYPTED_SECRET, encryptedSecret)
             .apply()
     }
@@ -48,6 +49,7 @@ class AndroidCredentialStore(context: Context) {
             deviceName = deviceName,
             sharedSecret = secret,
             baseUrl = baseUrl,
+            pinnedCertSha256 = prefs.getString(KEY_PINNED_CERT, null),
         )
     }
 
@@ -55,6 +57,7 @@ class AndroidCredentialStore(context: Context) {
         prefs.edit()
             .remove(KEY_DEVICE_NAME)
             .remove(KEY_BASE_URL)
+            .remove(KEY_PINNED_CERT)
             .remove(KEY_ENCRYPTED_SECRET)
             .apply()
     }
@@ -108,6 +111,7 @@ class AndroidCredentialStore(context: Context) {
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_DEVICE_NAME = "device_name"
         private const val KEY_BASE_URL = "base_url"
+        private const val KEY_PINNED_CERT = "pinned_cert_sha256"
         private const val KEY_ENCRYPTED_SECRET = "encrypted_shared_secret"
     }
 }

@@ -18,6 +18,16 @@ data class CompanionCredentials(
     val deviceName: String,
     val sharedSecret: String,
     val baseUrl: String,
+    val pinnedCertSha256: String? = null,
+)
+
+data class ConnectionDiagnosticsReport(
+    val reachable: Boolean,
+    val healthOk: Boolean,
+    val authOk: Boolean,
+    val geminiConfigured: Boolean,
+    val summary: String,
+    val failureReason: String? = null,
 )
 
 data class CompanionHealthStatus(
@@ -43,6 +53,31 @@ data class CrossDeviceRoutineResult(
 )
 
 interface CompanionClient {
+    fun setPinnedCertificateSha256(sha256: String?) {}
+
+    suspend fun diagnoseConnection(
+        baseUrl: String,
+        credentials: CompanionCredentials? = null,
+        pinnedCertSha256: String? = null,
+    ): ConnectionDiagnosticsReport {
+        val health = checkHealth(baseUrl)
+        if (health.isFailure) {
+            val msg = health.exceptionOrNull()?.message ?: "Unreachable"
+            return ConnectionDiagnosticsReport(false, false, false, false, "Health check failed: $msg", msg)
+        }
+        val h = health.getOrThrow()
+        if (credentials == null) {
+            return ConnectionDiagnosticsReport(true, true, false, h.geminiConfigured, "Reachable (not paired yet).")
+        }
+        val sys = getSystemInfo(credentials)
+        return if (sys.isSuccess) {
+            ConnectionDiagnosticsReport(true, true, true, h.geminiConfigured, "Reachable and HMAC-authenticated.")
+        } else {
+            val msg = sys.exceptionOrNull()?.message ?: "Auth failed"
+            ConnectionDiagnosticsReport(true, true, false, h.geminiConfigured, "Health OK, auth failed: $msg", msg)
+        }
+    }
+
     suspend fun checkHealth(baseUrl: String): Result<CompanionHealthStatus>
     suspend fun initiatePairing(baseUrl: String, clientName: String): Result<PairingInitResult>
     suspend fun completePairing(

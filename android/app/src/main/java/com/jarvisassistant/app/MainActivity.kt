@@ -18,7 +18,9 @@ import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
 import com.jarvisassistant.data.actions.AndroidActionDispatcher
 import com.jarvisassistant.data.actions.AndroidScreenshotManager
+import com.jarvisassistant.data.companion.JarvisWebSocketClient
 import com.jarvisassistant.data.companion.OkHttpCompanionClient
+import com.jarvisassistant.data.companion.WebSocketStatus
 import com.jarvisassistant.data.memory.LocalConversationStore
 import com.jarvisassistant.data.memory.SavedChatMessage
 import com.jarvisassistant.data.security.AndroidCredentialStore
@@ -33,6 +35,7 @@ import com.jarvisassistant.features.main.ConversationStorageBridge
 import com.jarvisassistant.features.main.CredentialStorageBridge
 import com.jarvisassistant.features.main.JarvisMainViewModel
 import com.jarvisassistant.features.main.VoiceBridge
+import com.jarvisassistant.features.main.WebSocketBridge
 import com.jarvisassistant.ui.JarvisAppRoot
 import com.jarvisassistant.ui.theme.JarvisTheme
 
@@ -45,6 +48,7 @@ class MainActivity : ComponentActivity(), VoiceBridge {
     private lateinit var screenshotManager: AndroidScreenshotManager
     private lateinit var actionDispatcher: AndroidActionDispatcher
     private lateinit var credentialStore: AndroidCredentialStore
+    private lateinit var webSocketClient: JarvisWebSocketClient
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -120,6 +124,13 @@ class MainActivity : ComponentActivity(), VoiceBridge {
         )
         credentialStore = AndroidCredentialStore(this)
         val conversationStore = LocalConversationStore(this)
+        webSocketClient = JarvisWebSocketClient(
+            onStatusChanged = { status, detail ->
+                runOnUiThread {
+                    mainViewModel.onWebSocketStateChanged(status == WebSocketStatus.CONNECTED, detail)
+                }
+            },
+        )
 
         mainViewModel.attachVoiceBridge(this)
         mainViewModel.attachAndroidExecutor(actionDispatcher)
@@ -142,6 +153,10 @@ class MainActivity : ComponentActivity(), VoiceBridge {
                 override fun loadCredentials(): CompanionCredentials? = credentialStore.loadCredentials()
                 override fun saveCredentials(credentials: CompanionCredentials) = credentialStore.saveCredentials(credentials)
                 override fun clearCredentials() = credentialStore.clearCredentials()
+            },
+            wsBridge = object : WebSocketBridge {
+                override fun connect(credentials: CompanionCredentials) = webSocketClient.connect(credentials)
+                override fun disconnect() = webSocketClient.disconnect()
             },
         )
         syncRuntimePermissions()
@@ -167,6 +182,7 @@ class MainActivity : ComponentActivity(), VoiceBridge {
         dictationManager.release()
         remoteAudioPlayer.stop()
         ttsEngine.release()
+        webSocketClient.shutdown()
         super.onDestroy()
     }
 

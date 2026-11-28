@@ -31,6 +31,13 @@ class OkHttpCompanionClientTest {
         server.createContext("/api/v1/pair/complete") { ex ->
             respond(ex, 200, """{"paired":true,"device_id":"dev-1","device_name":"Pixel 9","shared_secret":"$secret"}""")
         }
+        server.createContext("/api/v1/system/info") { ex ->
+            if (!verifyHmac(ex, secret, ByteArray(0), seenNonces)) {
+                respond(ex, 401, """{"detail":"Invalid signature"}""")
+                return@createContext
+            }
+            respond(ex, 200, """{"status":"ok","telemetry":{"hostname":"WIN11","cpu_percent":"10","memory_used_percent":"40"}}""")
+        }
         server.createContext("/api/v1/commands/execute") { ex ->
             val rawBody = ex.requestBody.readBytes()
             if (!verifyHmac(ex, secret, rawBody, seenNonces)) {
@@ -90,6 +97,23 @@ class OkHttpCompanionClientTest {
             val offline = client.checkHealth("http://127.0.0.1:1")
             assertTrue(offline.isFailure)
             assertNotNull(offline.exceptionOrNull())
+
+            // Diagnostics report surfaces clear failure reason when unreachable
+            val diagFail = client.diagnoseConnection("http://127.0.0.1:1", creds)
+            assertEquals(false, diagFail.reachable)
+            assertNotNull(diagFail.failureReason)
+            assertTrue(diagFail.failureReason!!.contains("Connection refused", ignoreCase = true) || diagFail.failureReason!!.isNotBlank())
+
+            // Diagnostics report confirms live health + HMAC auth when reachable
+            val diagOk = client.diagnoseConnection(baseUrl, creds)
+            assertEquals(true, diagOk.reachable)
+            assertEquals(true, diagOk.healthOk)
+            assertEquals(true, diagOk.authOk)
+
+            // TLS fingerprint normalizer accepts colon-separated uppercase SHA-256 and rejects malformed strings
+            val normalized = TlsPinningFactory.normalizeSha256("AA:BB:" + "CC".repeat(30))
+            assertEquals(64, normalized?.length)
+            assertEquals(null, TlsPinningFactory.normalizeSha256("not-a-sha256"))
         } finally {
             server.stop(0)
         }
