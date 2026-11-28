@@ -35,6 +35,8 @@ dist/
 build/
 *.egg-info/
 *.log
+.jarvis_data/
+*.db
 
 # Android / Gradle
 android/.gradle/
