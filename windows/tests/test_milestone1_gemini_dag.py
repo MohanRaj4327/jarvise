@@ -206,3 +206,53 @@ def test_missing_gemini_key_surfaces_clear_diagnostic_and_offline_actions(tmp_pa
     actions = [s["action"] for s in res["pending_client_steps"]]
     assert actions == ["set_study_mode", "set_dnd", "set_timer"]
     assert res["pending_client_steps"][2]["parameters"]["duration_minutes"] == "45"
+
+
+def test_gemini_fallback_model_chain_auth_fail_fast_and_weather_honesty(tmp_path: Path) -> None:
+    from jarvis.ai.planner import GeminiPlanner
+    from jarvis.core.contracts import BrainMode
+
+    class _FallbackModels:
+        def __init__(self, fail_auth: bool = False) -> None:
+            self.called_models: list[str] = []
+            self._fail_auth = fail_auth
+
+        def generate_content(self, **kwargs):
+            model = kwargs["model"]
+            self.called_models.append(model)
+            if self._fail_auth:
+                raise RuntimeError("401 API_KEY_INVALID")
+            if model == "gemini-3.6-flash":
+                raise RuntimeError("503 ServerError transient overload")
+            plan = GeminiAssistantPlan(
+                intent="weather_query",
+                reply="I don't have live weather tool access right now.",
+                steps=[],
+            )
+            return SimpleNamespace(parsed=plan, text=plan.model_dump_json())
+
+    # Transient primary error -> falls back to secondary Gemini model
+    client_transient = SimpleNamespace(models=_FallbackModels(fail_auth=False))
+    planner = GeminiPlanner(
+        api_key="test-key",
+        model="gemini-3.6-flash",
+        fallback_models=["gemini-3.5-flash-lite", "gemini-3.5-flash"],
+        client=client_transient,
+    )
+    plan_res = planner.plan("What's the weather like?", history=[])
+    assert plan_res.brain_mode == BrainMode.GEMINI
+    assert client_transient.models.called_models == ["gemini-3.6-flash", "gemini-3.5-flash-lite"]
+
+    # Auth 401 -> fails fast without trying fallback models, and offline fallback handles weather honestly
+    client_auth = SimpleNamespace(models=_FallbackModels(fail_auth=True))
+    auth_planner = GeminiPlanner(
+        api_key="test-key",
+        model="gemini-3.6-flash",
+        fallback_models=["gemini-3.5-flash-lite"],
+        client=client_auth,
+    )
+    offline_res = auth_planner.plan("What's the weather like?", history=[])
+    assert offline_res.brain_mode == BrainMode.OFFLINE_FALLBACK
+    assert client_auth.models.called_models == ["gemini-3.6-flash"]
+    assert "weather" in offline_res.reply.lower()
+    assert "authentication failed" in (offline_res.diagnostic_detail or "").lower()

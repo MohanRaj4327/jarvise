@@ -51,6 +51,9 @@ class VoiceSynthesizer:
         self,
         gemini_api_key: str,
         gemini_tts_model: str,
+        gemini_tts_fallback_model: str = "gemini-2.5-flash-preview-tts",
+        gemini_tts_api_version: str = "v1alpha",
+        timeout_ms: int = 20000,
         default_voice: str = "Kore",
         piper_executable: str = "",
         piper_model_path: str = "",
@@ -60,6 +63,9 @@ class VoiceSynthesizer:
     ) -> None:
         self._api_key = gemini_api_key.strip()
         self._gemini_tts_model = gemini_tts_model
+        self._gemini_tts_fallback_model = gemini_tts_fallback_model.strip()
+        self._api_version = gemini_tts_api_version.strip() or "v1alpha"
+        self._timeout_ms = timeout_ms
         self._default_voice = default_voice
         self._piper_exe = Path(piper_executable) if piper_executable.strip() else None
         self._piper_model = Path(piper_model_path) if piper_model_path.strip() else None
@@ -89,7 +95,7 @@ class VoiceSynthesizer:
         errors: list[str] = []
 
         if req.backend in (TtsBackendChoice.AUTO, TtsBackendChoice.GEMINI_ONLINE):
-            audio, mime, err = self._try_gemini(req.text, voice)
+            audio, mime, model_used, err = self._try_gemini(req.text, voice)
             if audio is not None:
                 return TtsResponse(
                     success=True,
@@ -97,7 +103,7 @@ class VoiceSynthesizer:
                     mime_type=mime,
                     audio_base64=base64.b64encode(audio).decode("ascii"),
                     fallback_to_client_tts=False,
-                    detail=f"Synthesized via {self._gemini_tts_model} ({voice}).",
+                    detail=f"Synthesized via {model_used} ({voice}).",
                 )
             if err:
                 errors.append(f"Gemini TTS: {err}")
@@ -130,37 +136,52 @@ class VoiceSynthesizer:
             return self._client
         if not self._api_key:
             return None
-        self._client = genai.Client(api_key=self._api_key)
+        opts = types.HttpOptions(
+            api_version=self._api_version,
+            timeout=self._timeout_ms,
+            retry_options=types.HttpRetryOptions(attempts=2),
+        )
+        self._client = genai.Client(api_key=self._api_key, http_options=opts)
         return self._client
 
-    def _try_gemini(self, text: str, voice: str) -> tuple[bytes | None, str, str | None]:
+    def _try_gemini(self, text: str, voice: str) -> tuple[bytes | None, str, str, str | None]:
         client = self._get_client()
         if client is None:
-            return None, "audio/wav", "GEMINI_API_KEY is not configured"
-        try:
-            config = types.GenerateContentConfig(
-                response_modalities=["AUDIO"],
-                speech_config={
-                    "voice_config": {"prebuilt_voice_config": {"voice_name": voice}}
-                },
-            )
-            response = client.models.generate_content(
-                model=self._gemini_tts_model,
-                contents=text,
-                config=config,
-            )
-            inline = response.candidates[0].content.parts[0].inline_data
-            raw_bytes = inline.data
-            if isinstance(raw_bytes, str):
-                raw_bytes = base64.b64decode(raw_bytes)
-            mime = getattr(inline, "mime_type", None) or "audio/wav"
-            if "l16" in mime.lower() or "pcm" in mime.lower():
-                raw_bytes = _pcm_l16_to_wav(raw_bytes)
-                mime = "audio/wav"
-            return raw_bytes, mime, None
-        except Exception as exc:
-            self._logger.warning("Gemini TTS failed: %s", exc)
-            return None, "audio/wav", str(exc)
+            return None, "audio/wav", self._gemini_tts_model, "GEMINI_API_KEY is not configured"
+
+        models = [self._gemini_tts_model]
+        if self._gemini_tts_fallback_model and self._gemini_tts_fallback_model not in models:
+            models.append(self._gemini_tts_fallback_model)
+
+        last_err: str | None = None
+        for model_id in models:
+            try:
+                config = types.GenerateContentConfig(
+                    response_modalities=["AUDIO"],
+                    speech_config=types.SpeechConfig(
+                        voice_config=types.VoiceConfig(
+                            prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice)
+                        )
+                    ),
+                )
+                response = client.models.generate_content(
+                    model=model_id,
+                    contents=text,
+                    config=config,
+                )
+                inline = response.candidates[0].content.parts[0].inline_data
+                raw_bytes = inline.data
+                if isinstance(raw_bytes, str):
+                    raw_bytes = base64.b64decode(raw_bytes)
+                mime = getattr(inline, "mime_type", None) or "audio/wav"
+                if "l16" in mime.lower() or "pcm" in mime.lower():
+                    raw_bytes = _pcm_l16_to_wav(raw_bytes)
+                    mime = "audio/wav"
+                return raw_bytes, mime, model_id, None
+            except Exception as exc:
+                last_err = f"{model_id}: {exc}"
+                self._logger.warning("Gemini TTS model '%s' failed: %s", model_id, exc)
+        return None, "audio/wav", self._gemini_tts_model, last_err
 
     def _try_piper(self, text: str) -> tuple[bytes | None, str | None]:
         if self._piper_exe is None or self._piper_model is None:

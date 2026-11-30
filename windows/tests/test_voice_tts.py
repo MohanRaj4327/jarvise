@@ -98,7 +98,7 @@ def test_gemini_tts_wraps_pcm_in_wav_and_piper_fallback(tmp_path: Path) -> None:
 
 
 def test_voice_api_endpoints_and_client_fallback_signal(tmp_path: Path) -> None:
-    app = create_app(Settings(JARVIS_DATA_DIR=tmp_path), use_dpapi=False)
+    app = create_app(Settings(JARVIS_DATA_DIR=tmp_path, GEMINI_API_KEY=""), use_dpapi=False)
     client = TestClient(app)
 
     status_headers = _pair_and_headers(client, app, "GET", "/api/v1/voice/status")
@@ -129,3 +129,31 @@ def test_voice_api_endpoints_and_client_fallback_signal(tmp_path: Path) -> None:
     assert body["success"] is False
     assert body["fallback_to_client_tts"] is True
     assert body["backend_used"] == "android_tts_fallback"
+
+
+def test_gemini_tts_model_fallback_and_v1alpha_config() -> None:
+    called_models: list[str] = []
+
+    class _FallbackTtsModels:
+        def generate_content(self, **kwargs):
+            called_models.append(kwargs["model"])
+            if kwargs["model"] == "gemini-3.8-flash-tts":
+                raise RuntimeError("503 primary TTS overloaded")
+            inline = SimpleNamespace(data=b"\x00\x01" * 16, mime_type="audio/L16;rate=24000")
+            part = SimpleNamespace(inline_data=inline)
+            cand = SimpleNamespace(content=SimpleNamespace(parts=[part]))
+            return SimpleNamespace(candidates=[cand])
+
+    synth = VoiceSynthesizer(
+        gemini_api_key="k",
+        gemini_tts_model="gemini-3.8-flash-tts",
+        gemini_tts_fallback_model="gemini-2.5-flash-preview-tts",
+        gemini_tts_api_version="v1alpha",
+        genai_client=SimpleNamespace(models=_FallbackTtsModels()),
+    )
+    assert synth._api_version == "v1alpha"
+    res = synth.synthesize(TtsRequest(text="Testing TTS fallback.", backend=TtsBackendChoice.AUTO))
+    assert res.success is True
+    assert res.backend_used == "gemini_online"
+    assert called_models == ["gemini-3.8-flash-tts", "gemini-2.5-flash-preview-tts"]
+    assert "gemini-2.5-flash-preview-tts" in res.detail

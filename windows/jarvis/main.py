@@ -43,9 +43,12 @@ def create_app(
     conversation_store = ConversationStore(data_dir=cfg.data_dir)
     memory_store = MemoryStore(data_dir=cfg.data_dir)
     rate_limiter = SlidingWindowRateLimiter(max_requests=60, window_seconds=60)
+    fallback_list = [m.strip() for m in cfg.gemini_fallback_models.split(",") if m.strip()]
     planner = GeminiPlanner(
         api_key=cfg.gemini_api_key,
         model=cfg.gemini_model,
+        fallback_models=fallback_list,
+        timeout_ms=cfg.gemini_timeout_ms,
         client=genai_client,
         logger=logger,
     )
@@ -59,6 +62,9 @@ def create_app(
     voice_synthesizer = VoiceSynthesizer(
         gemini_api_key=cfg.gemini_api_key,
         gemini_tts_model=cfg.gemini_tts_model,
+        gemini_tts_fallback_model=cfg.gemini_tts_fallback_model,
+        gemini_tts_api_version=cfg.gemini_tts_api_version,
+        timeout_ms=cfg.gemini_timeout_ms,
         default_voice=cfg.gemini_tts_voice,
         piper_executable=cfg.piper_executable,
         piper_model_path=cfg.piper_model_path,

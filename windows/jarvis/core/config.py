@@ -26,8 +26,18 @@ class Settings(BaseSettings):
     port: int = Field(default=8765, alias="JARVIS_PORT")
 
     gemini_api_key: str = Field(default="", alias="GEMINI_API_KEY")
-    gemini_model: str = Field(default="gemini-4-hydrogen", alias="JARVIS_GEMINI_MODEL")
+    gemini_model: str = Field(default="gemini-3.6-flash", alias="JARVIS_GEMINI_MODEL")
+    gemini_fallback_models: str = Field(
+        default="gemini-3.5-flash-lite,gemini-3.5-flash,gemini-3.1-flash-lite",
+        alias="JARVIS_GEMINI_FALLBACK_MODELS",
+    )
+    gemini_timeout_ms: int = Field(default=12000, alias="JARVIS_GEMINI_TIMEOUT_MS")
     gemini_tts_model: str = Field(default="gemini-3.8-flash-tts", alias="JARVIS_GEMINI_TTS_MODEL")
+    gemini_tts_fallback_model: str = Field(
+        default="gemini-2.5-flash-preview-tts",
+        alias="JARVIS_GEMINI_TTS_FALLBACK_MODEL",
+    )
+    gemini_tts_api_version: str = Field(default="v1alpha", alias="JARVIS_GEMINI_TTS_API_VERSION")
     gemini_tts_voice: str = Field(default="Kore", alias="JARVIS_GEMINI_TTS_VOICE")
     piper_executable: str = Field(default="", alias="JARVIS_PIPER_BIN")
     piper_model_path: str = Field(default="", alias="JARVIS_PIPER_MODEL")
