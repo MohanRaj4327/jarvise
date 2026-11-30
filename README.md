@@ -49,4 +49,6 @@ Run tests:
 - [Security Model](docs/security.md)
 - [API Protocol v1](docs/api-protocol.md)
 - [Development Roadmap & Status](docs/development-phases.md)
+- [Windows Companion Setup](docs/windows-setup.md)
+- [Android Setup](docs/android-setup.md)
 - [Physical Android Device Testing Guide](docs/physical-device-testing.md)
